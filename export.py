@@ -13,6 +13,7 @@ from bs4 import BeautifulSoup
 from canvasapi import Canvas
 from canvasapi.exceptions import ResourceDoesNotExist, Unauthorized, Forbidden, InvalidAccessToken, CanvasException
 from singlefile import download_page, override_chrome_path, override_singlefile_timeout
+from snapshot_pool import SnapshotPool, add_rate_limit_handling
 import dateutil.parser
 import jsonpickle
 import requests
@@ -150,6 +151,11 @@ MAX_FOLDER_NAME_SIZE = 70
 
 # Global flag to stop HTML downloads if cookies are invalid
 stop_html_downloads = False
+# Set in --snapshots-only mode: page captures are queued here instead of run inline.
+snapshot_pool = None
+# Set in --snapshots-only mode: only this user's submissions are fetched, even in
+# courses where the account (e.g. as a TA) can see the whole class.
+own_submissions_user_id = None
 
 
 class moduleItemView():
@@ -334,7 +340,7 @@ def shortenFileName(string, shorten_by) -> str:
     return string
 
 
-def findCourseModules(course, course_view):
+def findCourseModules(course, course_view, download_files=True):
     modules_dir = os.path.join(DL_LOCATION, course_view.term,
                                course_view.course_code, "modules")
 
@@ -387,7 +393,7 @@ def findCourseModules(course, course_view):
                     # External URL
                     module_item_view.external_url = str(module_item.external_url) if hasattr(module_item, "external_url") else ""
 
-                    if module_item_view.content_type == "File":
+                    if download_files and module_item_view.content_type == "File":
                         # If problems arise due to long pathnames, changing module.name to module.id might help
                         # A change would also have to be made in downloadCourseModulePages(api_url, course_view, cookies_path)
                         module_name = makeValidFilename(str(module.name))
@@ -648,23 +654,26 @@ def findCourseAssignments(course):
                 hasattr(assignment, "submissions_download_url") else ""
 
             try:
-                try: # Download all submissions for entire class
-                    submissions = assignment.get_submissions()
-                    submissions[0] # Trigger Unauthorized if not allowed
-                except (Unauthorized, Forbidden) as e:
-                    error_type, message = CanvasErrorHandler.handle_canvas_exception(
-                        e, "class submission download"
-                    )
-                    if error_type == "student_limitation":
-                        extraction_stats.student_limitation_warnings += 1
-                        if extraction_stats.student_limitation_warnings == 1:
-                            print(f"    Note: Not authorized to download every student's assignment submission. Downloading submission for user {USER_ID} only.")
-                    else:
-                        CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
-                        extraction_stats.error_count += 1
+                if own_submissions_user_id is not None:
+                    submissions = [assignment.get_submission(own_submissions_user_id)]
+                else:
+                    try: # Download all submissions for entire class
+                        submissions = assignment.get_submissions()
+                        submissions[0] # Trigger Unauthorized if not allowed
+                    except (Unauthorized, Forbidden) as e:
+                        error_type, message = CanvasErrorHandler.handle_canvas_exception(
+                            e, "class submission download"
+                        )
+                        if error_type == "student_limitation":
+                            extraction_stats.student_limitation_warnings += 1
+                            if extraction_stats.student_limitation_warnings == 1:
+                                print(f"    Note: Not authorized to download every student's assignment submission. Downloading submission for user {USER_ID} only.")
+                        else:
+                            CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
+                            extraction_stats.error_count += 1
                     
-                    # Download submission for this user only
-                    submissions = [assignment.get_submission(USER_ID)]
+                        # Download submission for this user only
+                        submissions = [assignment.get_submission(USER_ID)]
                 submissions[0] #throw error if no submissions found at all but without error
             except (ResourceDoesNotExist, NameError, IndexError) as e:
                 error_type, message = CanvasErrorHandler.handle_canvas_exception(
@@ -961,13 +970,17 @@ def exportAllCourseData(course_view):
     extraction_stats.json_files_created += 1
     print(f"      ✓ Data saved to: {course_output_path}")
 
-def _download_page_if_not_exists(url, output_path, cookies_path, additional_args=(), verbose=False):
+def _download_page_if_not_exists(url, output_path, cookies_path, additional_args=(), verbose=False, postprocess=None):
     """
     Downloads a single HTML page if it doesn't exist, updating stats.
     Returns True if downloaded, False otherwise.
     """
     global stop_html_downloads
     if stop_html_downloads:
+        return False
+
+    if snapshot_pool is not None:
+        snapshot_pool.submit(url, output_path, additional_args, postprocess)
         return False
         
     filename = os.path.basename(output_path)
@@ -1016,6 +1029,45 @@ def downloadCourseHomePageHTML(api_url, course_view, cookies_path, verbose=False
         return 1
     return 0
 
+def _expand_grades_page(grades_path):
+    with open(grades_path, "r+t", encoding="utf-8") as grades_file:
+        grades_html = BeautifulSoup(grades_file, "html.parser")
+
+        button = grades_html.select_one("#show_all_details_button")
+        if button is not None:
+            button_class = button.get_attribute_list("class", [])
+            if "showAll" not in button_class:
+                button_class.append("showAll")
+            button["class"] = button_class
+            button.string = "Hide All Details" # Unfortunately this cannot handle i18n.
+
+        assignments = grades_html.select("tr.student_assignment.editable")
+        for assignment in assignments:
+            assignment_id = str(assignment.get("id", "")).removeprefix("submission_")
+            muted = str(assignment.get("data-muted", "")).casefold() in {"true"}
+            if not muted:
+                for element in itertools.chain(
+                    grades_html.select(f"#comments_thread_{assignment_id}"),
+                    grades_html.select(f"#rubric_{assignment_id}"),
+                    grades_html.select(f"#grade_info_{assignment_id}"),
+                    grades_html.select(f"#final_grade_info_{assignment_id}"),
+                    grades_html.select(f".parent_assignment_id_{assignment_id}"),
+                ):
+                    element_style = str(element.get("style", ""))
+                    element_style = re.sub(r"display:\s*none", "", element_style)
+                    element["style"] = element_style
+
+                assignment_arrow = grades_html.select_one(f"#parent_assignment_id_{assignment_id} i")
+                if assignment_arrow is not None:
+                    assignment_arrow_class = assignment_arrow.get_attribute_list("class", [])
+                    assignment_arrow_class.remove("icon-arrow-open-end")
+                    assignment_arrow_class.append("icon-arrow-open-down")
+                    assignment_arrow["class"] = assignment_arrow_class
+
+        grades_file.seek(0)
+        grades_file.write(grades_html.prettify(formatter="html"))
+        grades_file.truncate()
+
 def downloadCourseGradesHTML(api_url, course_view, cookies_path, verbose=False):
     if not cookies_path or stop_html_downloads:
         return 0
@@ -1026,48 +1078,13 @@ def downloadCourseGradesHTML(api_url, course_view, cookies_path, verbose=False):
     url = f"{api_url}/courses/{course_view.course_id}/grades"
     additional_args=("--remove-hidden-elements=false",)
 
-    if _download_page_if_not_exists(url, grades_path, cookies_path, additional_args, verbose=verbose):
+    if _download_page_if_not_exists(url, grades_path, cookies_path, additional_args, verbose=verbose,
+                                    postprocess=_expand_grades_page):
         # We only proceed with BeautifulSoup modifications if the file was newly downloaded or already existed.
-        with open(grades_path, "r+t", encoding="utf-8") as grades_file:
-            grades_html = BeautifulSoup(grades_file, "html.parser")
-
-            button = grades_html.select_one("#show_all_details_button")
-            if button is not None:
-                button_class = button.get_attribute_list("class", [])
-                if "showAll" not in button_class:
-                    button_class.append("showAll")
-                button["class"] = button_class
-                button.string = "Hide All Details" # Unfortunately this cannot handle i18n.
-
-            assignments = grades_html.select("tr.student_assignment.editable")
-            for assignment in assignments:
-                assignment_id = str(assignment.get("id", "")).removeprefix("submission_")
-                muted = str(assignment.get("data-muted", "")).casefold() in {"true"}
-                if not muted:
-                    for element in itertools.chain(
-                        grades_html.select(f"#comments_thread_{assignment_id}"),
-                        grades_html.select(f"#rubric_{assignment_id}"),
-                        grades_html.select(f"#grade_info_{assignment_id}"),
-                        grades_html.select(f"#final_grade_info_{assignment_id}"),
-                        grades_html.select(f".parent_assignment_id_{assignment_id}"),
-                    ):
-                        element_style = str(element.get("style", ""))
-                        element_style = re.sub(r"display:\s*none", "", element_style)
-                        element["style"] = element_style
-
-                    assignment_arrow = grades_html.select_one(f"#parent_assignment_id_{assignment_id} i")
-                    if assignment_arrow is not None:
-                        assignment_arrow_class = assignment_arrow.get_attribute_list("class", [])
-                        assignment_arrow_class.remove("icon-arrow-open-end")
-                        assignment_arrow_class.append("icon-arrow-open-down")
-                        assignment_arrow["class"] = assignment_arrow_class
-
-            grades_file.seek(0)
-            grades_file.write(grades_html.prettify(formatter="html"))
-            grades_file.truncate()
+        _expand_grades_page(grades_path)
         return 1
     return 0
-        
+
 def downloadAssignmentPages(api_url, course_view, cookies_path, verbose=False):
     pages_saved = 0
     if not cookies_path or not course_view.assignments or stop_html_downloads:
@@ -1208,6 +1225,65 @@ def downloadCourseDiscussionPages(api_url, course_view, cookies_path, verbose=Fa
                 pages_saved += 1
     return pages_saved
 
+def exportSnapshotsOnly(api_url, courses, cookies_path, workers, verbose=False):
+    """Capture only HTML snapshots. Downloads no files and writes no JSON."""
+    global snapshot_pool
+    snapshot_pool = SnapshotPool(cookies_path, workers, verbose=verbose)
+    downloadCourseHTML(api_url, cookies_path, verbose=verbose)
+
+    # Home and grades pages need no extra API calls, so queue them all first.
+    views = []
+    for course in courses:
+        view = courseView()
+        view.course_id = course.id
+        view.term = makeValidFilename(getattr(getattr(course, "term", None), "name", ""))
+        view.course_code = makeValidFilename(getattr(course, "course_code", ""))
+        view.name = course.name
+        views.append((course, view))
+        downloadCourseHomePageHTML(api_url, view, cookies_path, verbose=verbose)
+        downloadCourseGradesHTML(api_url, view, cookies_path, verbose=verbose)
+
+    # API listing runs one request at a time while the workers capture pages.
+    # Assignments for every course are listed before anything less important.
+    stages = [
+        ("assignments", findCourseAssignments, downloadAssignmentPages),
+        ("announcements", findCourseAnnouncements, downloadCourseAnnouncementPages),
+        ("discussions", findCourseDiscussions, downloadCourseDiscussionPages),
+        ("modules", None, downloadCourseModulePages),
+    ]
+    listing_errors = []
+    for label, find, download in stages:
+        for number, (course, view) in enumerate(views, 1):
+            if snapshot_pool.auth_failed.is_set():
+                break
+            print(f"Listing {label} [{number}/{len(views)}]: {view.name}", flush=True)
+            try:
+                if find is None:
+                    view.modules = findCourseModules(course, view, download_files=False)
+                else:
+                    setattr(view, label, find(course))
+                download(api_url, view, cookies_path, verbose=verbose)
+            except Exception as e:
+                listing_errors.append(f"{label} for {view.name}: {e}")
+                print(f"  ERROR listing {label}: {e}", flush=True)
+            snapshot_pool.report()
+
+    snapshot_pool.wait()
+
+    problems = listing_errors + [f"{url} -> {path}: {reason.splitlines()[0] if reason else ''}"
+                                 for url, path, reason in snapshot_pool.failures]
+    report_path = os.path.join(DL_LOCATION, "snapshot_failures.txt")
+    with open(report_path, "w") as report_file:
+        report_file.write("\n".join(problems))
+
+    print(f"\nSnapshots saved: {snapshot_pool.saved} (already had {snapshot_pool.skipped})")
+    print(f"Page failures: {len(snapshot_pool.failures)}, listing errors: {len(listing_errors)}, "
+          f"other API errors: {extraction_stats.error_count}")
+    if problems:
+        print(f"Details: {report_path}. Run the same command again to retry.")
+    if snapshot_pool.auth_failed.is_set():
+        print("INCOMPLETE: cookies expired. Export fresh cookies and run again.")
+
 if __name__ == "__main__":
 
     print("Welcome to the Canvas Student Data Export Tool\n")
@@ -1216,10 +1292,16 @@ if __name__ == "__main__":
     parser.add_argument("-c", "--config", default="credentials.yaml", help="Path to YAML credentials file (default: credentials.yaml)")
     parser.add_argument("-o", "--output", default="./output", help="Directory to store exported data (default: ./output)")
     parser.add_argument("--singlefile", action="store_true", help="Enable HTML snapshot capture with SingleFile.")
+    parser.add_argument("--snapshots-only", action="store_true", help="Only capture HTML snapshots, in parallel (no files or JSON).")
+    parser.add_argument("--workers", type=int, default=6, help="Parallel captures for --snapshots-only (default: 6).")
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose output for debugging.")
     parser.add_argument("--version", action="version", version="Canvas Student Data Export Tool 1.0")
 
     args = parser.parse_args()
+    if args.snapshots_only:
+        args.singlefile = True
+    if args.workers < 1:
+        parser.error("--workers must be at least 1")
 
     # Load credentials from YAML
     creds = _load_credentials(args.config)
@@ -1273,6 +1355,7 @@ if __name__ == "__main__":
 
     # Initialize a new Canvas object
     canvas = Canvas(API_URL, API_KEY)
+    add_rate_limit_handling(canvas._Canvas__requester._session)
     
     # Test the connection and API key
     try:
@@ -1302,6 +1385,14 @@ if __name__ == "__main__":
     ]
 
     skip = set(COURSES_TO_SKIP)
+
+    if args.snapshots_only:
+        selected = [course for courses in courses_list for course in courses
+                    if course.id not in skip and hasattr(course, "name") and hasattr(course, "term")]
+        print(f"Capturing snapshots for {len(selected)} courses with {args.workers} workers\n")
+        own_submissions_user_id = user.id
+        exportSnapshotsOnly(API_URL, selected, COOKIES_PATH, args.workers, verbose=args.verbose)
+        sys.exit(0)
 
 
     if COOKIES_PATH and args.singlefile:

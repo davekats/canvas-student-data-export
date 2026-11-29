@@ -124,6 +124,8 @@ python export.py [options]
 | `-c`, `--config <path>` | Path to your YAML credentials file.           | `credentials.yaml` |
 | `-o`, `--output <path>` | Directory to store exported data.             | `./output`         |
 | `--singlefile`          | Enable HTML snapshot capture with SingleFile. | Disabled           |
+| `--snapshots-only`      | Only capture HTML snapshots, in parallel. No files or JSON. | Disabled |
+| `--workers <n>`         | Parallel captures with `--snapshots-only`.    | `6`                |
 | `-v`, `--verbose`       | Enable verbose output for debugging.          | Disabled           |
 | `--version`             | Show the version of the tool and exit.        | N/A                |
 
@@ -135,6 +137,38 @@ python export.py
 
 # Run with a custom output directory and enable HTML snapshots
 python export.py -o /path/to/my-canvas-backup --singlefile
+```
+
+### Fast snapshot mode
+
+```bash
+python export.py --snapshots-only
+```
+
+Use this when you only need HTML snapshots. It captures several pages at once, in this order: home and grades pages, then your current submissions, then assignment pages, then older attempts, announcements and discussions, and module pages last. The order applies to pages already queued. Pages saved earlier are skipped, so you can run the same command again.
+
+It **does not** download course files or attachments, or write JSON.
+
+It makes up to 3 attempts per page, uses fewer workers after throttling or repeated failures, and lists failed pages in `snapshot_failures.txt`. Requests made through the Canvas API library are retried when throttled and pause when `X-Rate-Limit-Remaining` is low. Page captures run in a separate browser, so they cannot read Canvas quota headers.
+
+To save CPU time, unused CSS is kept. This makes files much larger (about 10 MB for a typical page in one test). Speed depends on your computer, network, Canvas site and pages. This mode has had limited use: one account, on macOS.
+
+#### Check your results
+
+- **Bad pages can be counted as saved.** Only login pages matching the Canvas login form, and small "Rate Limit Exceeded" pages, are detected. "Not found", "access denied" and third-party sign-in pages can be saved as successes. Running again will not replace them; delete the file first.
+- **A saved submission page may not contain your work.** Some show only "No Preview Available".
+- **A saved page may be incomplete.** If SingleFile keeps running after its output has stopped changing for 10 seconds, the tool ends it and keeps the file without checking that it is complete.
+
+#### If you are a TA or instructor
+
+> **Warning:** without `--snapshots-only`, the exporter requests submissions for the whole class wherever your account allows it. This can save other students' work and personal information. Add those courses to `COURSES_TO_SKIP` unless you are permitted to export that data. `--snapshots-only` requests only your own submissions. Other pages, such as discussions, can still include other people's names and posts.
+
+#### Running the tests
+
+The tests run offline, without a Canvas account or browser:
+
+```bash
+python -m unittest discover -s tests
 ```
 
 After the export is complete, the tool will display a detailed summary of all the data that was successfully extracted, including counts of assignments, files, and pages, as well as any warnings or errors encountered.

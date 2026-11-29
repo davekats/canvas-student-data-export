@@ -1,7 +1,8 @@
-from subprocess import CalledProcessError, run
+from subprocess import CalledProcessError, CompletedProcess, Popen, TimeoutExpired
 import os
 import platform
 import shutil
+import tempfile
 import time
 
 if platform.system() == "Windows":
@@ -72,6 +73,57 @@ def addQuotes(str):
     return "\"" + str.strip("\"") + "\""
 
 
+# How long the output must be unchanged before a still-running SingleFile is ended.
+SAVED_GRACE = 10.0
+
+
+def _run_singlefile(cmd_args, shell, expected_output, hard_timeout):
+    """Run SingleFile without letting a process that fails to exit block forever.
+
+    SingleFile can write the page and then never exit. If the output has stopped
+    changing, end the process and treat the capture as successful. If nothing has
+    been saved by hard_timeout, end it and raise.
+    """
+    def signature():
+        try:
+            info = os.stat(expected_output)
+        except OSError:
+            return None
+        return (info.st_size, info.st_mtime_ns) if info.st_size else None
+
+    initial = signature()  # a pre-existing file does not count as saved
+    # Temporary files rather than pipes, so lingering children cannot block reads.
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        proc = Popen(cmd_args, shell=shell, stdout=out, stderr=err)
+        started = time.monotonic()
+        last, unchanged_since, saved = initial, started, False
+        try:
+            while proc.poll() is None:
+                time.sleep(0.25)
+                now = time.monotonic()
+                current = signature()
+                if current != last:
+                    last, unchanged_since = current, now
+                elif current not in (None, initial) and now - unchanged_since >= SAVED_GRACE:
+                    saved = True
+                    break
+                if now - started >= hard_timeout:
+                    raise Exception(f"SingleFile timed out after {hard_timeout:.0f}s")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                try:
+                    proc.wait(timeout=10)
+                except TimeoutExpired:
+                    pass
+        out.seek(0)
+        err.seek(0)
+        stdout, stderr = out.read(), err.read()
+    if not saved and proc.returncode != 0:
+        raise CalledProcessError(proc.returncode, cmd_args, stdout, stderr)
+    return CompletedProcess(cmd_args, 0, stdout, stderr)
+
+
 def download_page(url, cookies_path, output_path, output_name_template = "", additional_args = (), verbose=False):
     # Build full output path we expect SingleFile to create
     expected_output = os.path.join(output_path, output_name_template) if output_name_template else output_path
@@ -122,7 +174,9 @@ def download_page(url, cookies_path, output_path, output_name_template = "", add
             else:
                 print(f"    Executing: {cmd_args}")
 
-        proc = run(cmd_args, shell=use_shell_string, check=True, capture_output=True)
+        # Allow for both the page load and capture limits, plus startup.
+        proc = _run_singlefile(cmd_args, use_shell_string, expected_output,
+                               SINGLEFILE_TIMEOUT * 2 + 30)
 
         # Decode outputs immediately so we can surface them even if the file check fails
         stdout_text = proc.stdout.decode("utf-8", errors="replace").strip()
