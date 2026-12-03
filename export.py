@@ -1,22 +1,189 @@
 # built in
+import asyncio
+import contextvars
+import http.cookiejar
 import json
 import os
 import itertools
+import random
 import re
 import string
+import traceback
 import unicodedata
 import argparse
 import sys
+from types import SimpleNamespace
 
 # external
 from bs4 import BeautifulSoup
-from canvasapi import Canvas
-from canvasapi.exceptions import ResourceDoesNotExist, Unauthorized, Forbidden, InvalidAccessToken, CanvasException
 from singlefile import download_page, override_chrome_path, override_singlefile_timeout
 import dateutil.parser
+import httpx
 import jsonpickle
-import requests
 import yaml
+
+
+# Canvas API errors, classified by HTTP status the same way canvasapi does.
+class CanvasException(Exception):
+    def __init__(self, message, status_code=None):
+        super().__init__(message)
+        self.status_code = status_code
+
+class InvalidAccessToken(CanvasException):
+    pass
+
+class Unauthorized(CanvasException):
+    pass
+
+class Forbidden(CanvasException):
+    pass
+
+class ResourceDoesNotExist(CanvasException):
+    pass
+
+
+def _canvasObject(data):
+    """Wrap a JSON object like canvasapi does: top-level keys become attributes, nested values stay as-is."""
+    return SimpleNamespace(**data)
+
+def _submissionObject(data):
+    """Like canvasapi's Submission: `attachments` is always present, as a list of objects."""
+    submission = _canvasObject(data)
+    submission.attachments = [_canvasObject(a) for a in data.get("attachments") or []]
+    return submission
+
+
+class CanvasClient:
+    """Async Canvas REST client.
+
+    Authenticates with an API access token if one is given, otherwise with
+    browser session cookies (for schools that don't let students create tokens).
+
+    Every HTTP request (API calls and file downloads) holds one slot of a shared
+    semaphore, which bounds the load put on Canvas no matter how many courses,
+    assignments, or files are being processed concurrently.
+    """
+
+    RATE_LIMIT_RETRIES = 5
+
+    def __init__(self, base_url, max_concurrency, api_key="", cookies_path=""):
+        headers = {"Accept": "application/json"}
+        cookies = None
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        else:
+            cookies = http.cookiejar.MozillaCookieJar(cookies_path)
+            # Exported session cookies have expiry 0; keep them anyway.
+            cookies.load(ignore_discard=True, ignore_expires=True)
+        self._http = httpx.AsyncClient(
+            base_url=base_url + "/api/v1/",
+            cookies=cookies,
+            headers=headers,
+            follow_redirects=True,
+            timeout=httpx.Timeout(60.0, connect=15.0),
+            limits=httpx.Limits(max_connections=max_concurrency),
+        )
+        self._semaphore = asyncio.Semaphore(max_concurrency)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        await self._http.aclose()
+
+    @staticmethod
+    def _isRateLimited(response):
+        return response.status_code == 429 or (
+            response.status_code == 403 and "Rate Limit Exceeded" in response.text)
+
+    @staticmethod
+    def _raiseForStatus(response):
+        code = response.status_code
+        if code < 400:
+            return
+        if code == 401:
+            # Expired/invalid session cookies answer {"status": "unauthenticated"};
+            # a lacking permission answers {"status": "unauthorized"}.
+            if "WWW-Authenticate" in response.headers or "unauthenticated" in response.text:
+                raise InvalidAccessToken(response.text, code)
+            raise Unauthorized(response.text, code)
+        if code == 403:
+            raise Forbidden(response.text, code)
+        if code == 404:
+            raise ResourceDoesNotExist("Not Found", code)
+        raise CanvasException(f"Encountered an error: status code {code}", code)
+
+    @staticmethod
+    async def _save(response, path):
+        # Stream into a temp file so a failed download never leaves a partial file behind.
+        temp_path = path + ".part"
+        try:
+            with open(temp_path, "wb") as out_file:
+                async for chunk in response.aiter_bytes():
+                    out_file.write(chunk)
+        except BaseException:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            raise
+        os.replace(temp_path, path)
+
+    async def _request(self, url, params=None, save_to=None):
+        for attempt in range(self.RATE_LIMIT_RETRIES + 1):
+            async with self._semaphore:
+                async with self._http.stream("GET", url, params=params) as response:
+                    if response.is_success and save_to is not None:
+                        await self._save(response, save_to)
+                        return response
+                    await response.aread()
+            if not (self._isRateLimited(response) and attempt < self.RATE_LIMIT_RETRIES):
+                break
+            # Back off outside the semaphore so other requests keep flowing.
+            await asyncio.sleep(min(2 ** attempt, 30) + random.random())
+        self._raiseForStatus(response)
+        return response
+
+    async def get(self, path, factory=_canvasObject, **params):
+        """GET a single API object."""
+        response = await self._request(path, params)
+        return factory(response.json())
+
+    async def getAll(self, path, factory=_canvasObject, **params):
+        """GET every page of a paginated API list, following the Link: rel="next" headers."""
+        items = []
+        url, params = path, {"per_page": 100, **params}
+        while url:
+            response = await self._request(url, params)
+            items.extend(factory(item) for item in response.json())
+            url, params = response.links.get("next", {}).get("url"), None
+        return items
+
+    async def download(self, url, path):
+        """Download an absolute URL (e.g. a file's `url`) to path."""
+        await self._request(url, save_to=path)
+
+
+# Courses are exported concurrently. Each course task collects its console output
+# here and prints it as one block when the course finishes; outside a course task
+# log() prints immediately.
+_course_log = contextvars.ContextVar("course_log", default=None)
+
+def log(message=""):
+    buffer = _course_log.get()
+    if buffer is None:
+        print(message)
+    else:
+        buffer.append(message)
+
+# Destination paths claimed by a download in this run. Concurrent tasks can resolve
+# to the same file (e.g. one file linked from two module items); only one fetches it.
+_claimed_paths = set()
+
+def claimDownloadPath(path):
+    """Return True if the caller should download to path: it is neither on disk nor already claimed."""
+    if path in _claimed_paths or os.path.exists(path):
+        return False
+    _claimed_paths.add(path)
+    return True
 
 # Canvas API Error Handling Utility
 class CanvasErrorHandler:
@@ -27,7 +194,7 @@ class CanvasErrorHandler:
         Returns (error_type, message)
         """
         if isinstance(e, InvalidAccessToken):
-            return "authentication", f"Invalid Canvas API token. Please check your credentials.yaml file."
+            return "authentication", "Canvas rejected the credentials. Check API_KEY in your credentials file, or if you use COOKIES_PATH, log into Canvas and re-export your cookies."
         
         elif isinstance(e, Unauthorized):
             # Check if this is a known student limitation
@@ -51,20 +218,22 @@ class CanvasErrorHandler:
             return "unknown_error", f"Unexpected error during {operation_description}: {str(e)}"
     
     @staticmethod
-    def log_error(error_type, message, show_details=True, verbose=False):
-        """Log error messages with appropriate formatting"""
+    def log_error(error_type, message, show_details=True, verbose=False, exception=None):
+        """Log error messages with appropriate formatting. Pass `exception` when not called from its except block."""
         if error_type == "student_limitation":
             if show_details:
-                print(f"    Note: {message}")
+                log(f"    Note: {message}")
         elif error_type == "not_found":
-            print(f"    Skipping: {message}")
+            log(f"    Skipping: {message}")
         elif error_type in ["authentication", "authorization", "canvas_error", "unknown_error"]:
-            print(f"    ERROR: {message}")
+            log(f"    ERROR: {message}")
             if verbose:
-                import traceback
-                traceback.print_exc()
+                if exception is not None:
+                    log("".join(traceback.format_exception(type(exception), exception, exception.__traceback__)).rstrip())
+                else:
+                    log(traceback.format_exc().rstrip())
         else:
-            print(f"    {message}")
+            log(f"    {message}")
             
     @staticmethod
     def is_fatal_error(error_type):
@@ -121,8 +290,28 @@ Errors Encountered: {self.error_count}
 # Global stats tracker
 extraction_stats = ExtractionStats()
 
+def _countError(error_type):
+    if error_type == "student_limitation":
+        extraction_stats.student_limitation_warnings += 1
+    elif error_type != "not_found":
+        extraction_stats.error_count += 1
+
+def _collectResults(results, operation_description):
+    """Return the successful results of asyncio.gather(..., return_exceptions=True); log and count the failures."""
+    values = []
+    for result in results:
+        if isinstance(result, Exception):
+            error_type, message = CanvasErrorHandler.handle_canvas_exception(result, operation_description)
+            CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose, exception=result)
+            _countError(error_type)
+        elif isinstance(result, BaseException):
+            raise result
+        else:
+            values.append(result)
+    return values
+
 def _load_credentials(path: str) -> dict:
-    """Return a dict with API_URL, API_KEY, USER_ID, COOKIES_PATH or empty dict if file missing."""
+    """Return a dict with API_URL, API_KEY, COOKIES_PATH, USER_ID or empty dict if file missing."""
     try:
         with open(path, "r", encoding="utf-8") as f:
             return yaml.full_load(f) or {}
@@ -131,9 +320,14 @@ def _load_credentials(path: str) -> dict:
 
 # Placeholder globals – will be overwritten in __main__ once we have parsed CLI args.
 API_URL = ""
-API_KEY = ""
+# Canvas user ID of the authenticated user (set by exportAllCourses() after the credentials check)
 USER_ID = 0
+API_KEY = ""
 COOKIES_PATH = ""
+# CanvasClient shared by all export functions (set by exportAllCourses())
+canvas = None
+# The "own submission only" note is printed once per run
+own_submission_note_shown = False
 
 # Directory in which to download course information to (will be created if not
 # present)
@@ -334,7 +528,7 @@ def shortenFileName(string, shorten_by) -> str:
     return string
 
 
-def findCourseModules(course, course_view):
+async def findCourseModules(course, course_view):
     modules_dir = os.path.join(DL_LOCATION, course_view.term,
                                course_view.course_code, "modules")
 
@@ -342,111 +536,112 @@ def findCourseModules(course, course_view):
     if not os.path.exists(modules_dir):
         os.makedirs(modules_dir)
 
-    module_views = []
-
     try:
-        modules = course.get_modules()
-        modules_list = list(modules)  # Convert to list to get count
-        
-        if not modules_list:
-            print("    No modules found in this course")
-        else:
-            print(f"    Found {len(modules_list)} modules")
-
-        for module in modules_list:
-            module_view = moduleView()
-
-            # ID
-            module_view.id = module.id if hasattr(module, "id") else 0
-
-            # Name
-            module_view.name = str(module.name) if hasattr(module, "name") else ""
-            print(f"      Processing module: {module_view.name}")
-
-            try:
-                # Get module items
-                module_items = module.get_module_items()
-                module_items_list = list(module_items)
-                
-                if module_items_list:
-                    print(f"        Found {len(module_items_list)} items")
-                
-                for module_item in module_items_list:
-                    module_item_view = moduleItemView()
-
-                    # ID
-                    module_item_view.id = module_item.id if hasattr(module_item, "id") else 0
-
-                    # Title
-                    module_item_view.title = str(module_item.title) if hasattr(module_item, "title") else ""
-                    # Type
-                    module_item_view.content_type = str(module_item.type) if hasattr(module_item, "type") else ""
-
-                    # URL
-                    module_item_view.url = str(module_item.html_url) if hasattr(module_item, "html_url") else ""
-                    # External URL
-                    module_item_view.external_url = str(module_item.external_url) if hasattr(module_item, "external_url") else ""
-
-                    if module_item_view.content_type == "File":
-                        # If problems arise due to long pathnames, changing module.name to module.id might help
-                        # A change would also have to be made in downloadCourseModulePages(api_url, course_view, cookies_path)
-                        module_name = makeValidFilename(str(module.name))
-                        module_name = shortenFileName(module_name, len(module_name) - MAX_FOLDER_NAME_SIZE)
-                        module_dir = os.path.join(modules_dir, module_name, "files")
-
-                        try:
-                            # Create directory for current module if not present
-                            if not os.path.exists(module_dir):
-                                os.makedirs(module_dir)
-
-                            # Get the file object
-                            module_file = course.get_file(str(module_item.content_id))
-
-                            # Create path for module file download
-                            module_file_path = os.path.join(module_dir, makeValidFilename(str(module_file.display_name)))
-
-                            # Download file if it doesn't already exist
-                            if not os.path.exists(module_file_path):
-                                module_file.download(module_file_path)
-                                extraction_stats.files_downloaded += 1
-                                print(f"        Downloaded: {module_file.display_name}")
-                            else:
-                                print(f"        File already exists: {module_file.display_name}")
-                        except Exception as e:
-                            error_type, message = CanvasErrorHandler.handle_canvas_exception(
-                                e, "module file download"
-                            )
-                            if error_type == "student_limitation":
-                                extraction_stats.student_limitation_warnings += 1
-                            elif error_type == "not_found":
-                                pass  # Already handled by log_error
-                            else:
-                                extraction_stats.error_count += 1
-                            CanvasErrorHandler.log_error(error_type, message)
-
-                    module_view.items.append(module_item_view)
-                    extraction_stats.module_items_found += 1
-            except Exception as e:
-                error_type, message = CanvasErrorHandler.handle_canvas_exception(
-                    e, "module item processing"
-                )
-                CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
-                extraction_stats.error_count += 1
-
-            module_views.append(module_view)
-            extraction_stats.modules_found += 1
-
+        modules_list = await canvas.getAll(f"courses/{course.id}/modules")
     except Exception as e:
         error_type, message = CanvasErrorHandler.handle_canvas_exception(
             e, "module processing"
         )
         CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
         extraction_stats.error_count += 1
+        return []
 
-    return module_views
+    if not modules_list:
+        log("    No modules found in this course")
+    else:
+        log(f"    Found {len(modules_list)} modules")
+
+    results = await asyncio.gather(
+        *(getModuleView(course, module, modules_dir) for module in modules_list),
+        return_exceptions=True,
+    )
+    return _collectResults(results, "module processing")
 
 
-def downloadCourseFiles(course, course_view):
+async def getModuleView(course, module, modules_dir):
+    module_view = moduleView()
+
+    # ID
+    module_view.id = module.id if hasattr(module, "id") else 0
+
+    # Name
+    module_view.name = str(module.name) if hasattr(module, "name") else ""
+    log(f"      Processing module: {module_view.name}")
+
+    try:
+        # Get module items
+        module_items_list = await canvas.getAll(f"courses/{course.id}/modules/{module.id}/items")
+
+        if module_items_list:
+            log(f"        Found {len(module_items_list)} items")
+
+        module_view.items = await asyncio.gather(
+            *(getModuleItemView(course, module, module_item, modules_dir) for module_item in module_items_list)
+        )
+    except Exception as e:
+        error_type, message = CanvasErrorHandler.handle_canvas_exception(
+            e, "module item processing"
+        )
+        CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
+        extraction_stats.error_count += 1
+
+    extraction_stats.modules_found += 1
+    return module_view
+
+
+async def getModuleItemView(course, module, module_item, modules_dir):
+    module_item_view = moduleItemView()
+
+    # ID
+    module_item_view.id = module_item.id if hasattr(module_item, "id") else 0
+
+    # Title
+    module_item_view.title = str(module_item.title) if hasattr(module_item, "title") else ""
+    # Type
+    module_item_view.content_type = str(module_item.type) if hasattr(module_item, "type") else ""
+
+    # URL
+    module_item_view.url = str(module_item.html_url) if hasattr(module_item, "html_url") else ""
+    # External URL
+    module_item_view.external_url = str(module_item.external_url) if hasattr(module_item, "external_url") else ""
+
+    if module_item_view.content_type == "File":
+        # If problems arise due to long pathnames, changing module.name to module.id might help
+        # A change would also have to be made in downloadCourseModulePages(api_url, course_view, cookies_path)
+        module_name = makeValidFilename(str(module.name))
+        module_name = shortenFileName(module_name, len(module_name) - MAX_FOLDER_NAME_SIZE)
+        module_dir = os.path.join(modules_dir, module_name, "files")
+
+        try:
+            # Create directory for current module if not present
+            if not os.path.exists(module_dir):
+                os.makedirs(module_dir)
+
+            # Get the file object
+            module_file = await canvas.get(f"courses/{course.id}/files/{module_item.content_id}")
+
+            # Create path for module file download
+            module_file_path = os.path.join(module_dir, makeValidFilename(str(module_file.display_name)))
+
+            # Download file if it doesn't already exist
+            if claimDownloadPath(module_file_path):
+                await canvas.download(module_file.url, module_file_path)
+                extraction_stats.files_downloaded += 1
+                log(f"        Downloaded: {module_file.display_name}")
+            else:
+                log(f"        File already exists: {module_file.display_name}")
+        except Exception as e:
+            error_type, message = CanvasErrorHandler.handle_canvas_exception(
+                e, "module file download"
+            )
+            _countError(error_type)
+            CanvasErrorHandler.log_error(error_type, message)
+
+    extraction_stats.module_items_found += 1
+    return module_item_view
+
+
+async def downloadCourseFiles(course, course_view):
     # file full_name starts with "course files"
     dl_dir = os.path.join(DL_LOCATION, course_view.term,
                           course_view.course_code)
@@ -456,32 +651,7 @@ def downloadCourseFiles(course, course_view):
         os.makedirs(dl_dir)
 
     try:
-        files = course.get_files()
-        files_list = list(files)  # Convert to list for consistency and count
-
-        for file in files_list:
-            file_folder=course.get_folder(file.folder_id)
-            
-            folder_dl_dir=os.path.join(dl_dir, makeValidFolderPath(file_folder.full_name))
-            
-            if not os.path.exists(folder_dl_dir):
-                os.makedirs(folder_dl_dir)
-        
-            dl_path = os.path.join(folder_dl_dir, makeValidFilename(str(file.display_name)))
-            
-            print(f"    Downloading: {file.display_name}...")
-            if not os.path.exists(dl_path):
-                try:
-                    file.download(dl_path)
-                    extraction_stats.files_downloaded += 1
-                    print(f"      ✓ Saved: {file.display_name}")
-                except Exception as e:
-                    error_type, message = CanvasErrorHandler.handle_canvas_exception(e, f"file download for {file.display_name}")
-                    CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
-                    extraction_stats.error_count += 1
-            else:
-                print(f"      ✓ Already exists: {file.display_name}")
-
+        files_list = await canvas.getAll(f"courses/{course.id}/files")
     except Exception as e:
         error_type, message = CanvasErrorHandler.handle_canvas_exception(
             e, "course file download"
@@ -491,9 +661,44 @@ def downloadCourseFiles(course, course_view):
         else:
             extraction_stats.error_count += 1
         CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
+        return
+
+    # Many files share a folder; look each folder up once.
+    folders = {}
+
+    def getFolder(folder_id):
+        if folder_id not in folders:
+            folders[folder_id] = asyncio.ensure_future(canvas.get(f"courses/{course.id}/folders/{folder_id}"))
+        return folders[folder_id]
+
+    await asyncio.gather(*(downloadCourseFile(file, dl_dir, getFolder) for file in files_list))
 
 
-def download_submission_attachments(course, course_view):
+async def downloadCourseFile(file, dl_dir, getFolder):
+    try:
+        file_folder = await getFolder(file.folder_id)
+
+        folder_dl_dir = os.path.join(dl_dir, makeValidFolderPath(file_folder.full_name))
+
+        if not os.path.exists(folder_dl_dir):
+            os.makedirs(folder_dl_dir)
+
+        dl_path = os.path.join(folder_dl_dir, makeValidFilename(str(file.display_name)))
+
+        log(f"    Downloading: {file.display_name}...")
+        if claimDownloadPath(dl_path):
+            await canvas.download(file.url, dl_path)
+            extraction_stats.files_downloaded += 1
+            log(f"      ✓ Saved: {file.display_name}")
+        else:
+            log(f"      ✓ Already exists: {file.display_name}")
+    except Exception as e:
+        error_type, message = CanvasErrorHandler.handle_canvas_exception(e, f"file download for {file.display_name}")
+        CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
+        extraction_stats.error_count += 1
+
+
+async def download_submission_attachments(course, course_view):
     course_dir = os.path.join(DL_LOCATION, course_view.term,
                               course_view.course_code)
 
@@ -501,6 +706,7 @@ def download_submission_attachments(course, course_view):
     if not os.path.exists(course_dir):
         os.makedirs(course_dir)
 
+    downloads = []
     for assignment in course_view.assignments:
         for submission in assignment.submissions:
             assignment_title = makeValidFilename(str(assignment.title))
@@ -513,29 +719,31 @@ def download_submission_attachments(course, course_view):
             for attachment in submission.attachments:
                 filepath = os.path.join(attachment_dir, makeValidFilename(str(attachment.id) +
                                         "_" + attachment.filename))
-                
-                print(f"    Downloading attachment: {attachment.filename}...")
-                if not os.path.exists(filepath):
-                    try:
-                        r = requests.get(attachment.url, allow_redirects=True)
-                        r.raise_for_status()
-                        with open(filepath, 'wb') as f:
-                            f.write(r.content)
-                        extraction_stats.attachments_downloaded += 1
-                        print(f"      ✓ Saved: {attachment.filename}")
-                    except Exception as e:
-                        print(f"      ❌ Failed to download {attachment.filename}: {e}")
-                        extraction_stats.error_count += 1
-                else:
-                    print(f"      ✓ Already exists: {attachment.filename}")
+                downloads.append(downloadSubmissionAttachment(attachment, filepath))
+
+    await asyncio.gather(*downloads)
 
 
-def getCoursePageUrls(course):
+async def downloadSubmissionAttachment(attachment, filepath):
+    log(f"    Downloading attachment: {attachment.filename}...")
+    if claimDownloadPath(filepath):
+        try:
+            await canvas.download(attachment.url, filepath)
+            extraction_stats.attachments_downloaded += 1
+            log(f"      ✓ Saved: {attachment.filename}")
+        except Exception as e:
+            log(f"      ❌ Failed to download {attachment.filename}: {e}")
+            extraction_stats.error_count += 1
+    else:
+        log(f"      ✓ Already exists: {attachment.filename}")
+
+
+async def getCoursePageUrls(course):
     page_urls = []
 
     try:
         # Get all pages
-        pages = course.get_pages()
+        pages = await canvas.getAll(f"courses/{course.id}/pages")
 
         for page in pages:
             if hasattr(page, "url"):
@@ -555,222 +763,215 @@ def getCoursePageUrls(course):
     return page_urls
 
 
-def findCoursePages(course):
-    page_views = []
+async def findCoursePages(course):
+    # Get all page URLs
+    page_urls = await getCoursePageUrls(course)
 
+    results = await asyncio.gather(*(getPageView(course, url) for url in page_urls), return_exceptions=True)
+    return _collectResults(results, "page download")
+
+
+async def getPageView(course, url):
+    page = await canvas.get(f"courses/{course.id}/pages/{url}")
+
+    page_view = pageView()
+
+    # ID
+    page_view.id = page.id if hasattr(page, "id") else 0
+
+    # Title
+    page_view.title = str(page.title) if hasattr(page, "title") else ""
+    # Body
+    page_view.body = str(page.body) if hasattr(page, "body") else ""
+    # Date created
     try:
-        # Get all page URLs
-        page_urls = getCoursePageUrls(course)
+        page_view.created_date = dateutil.parser.parse(page.created_at).strftime(DATE_TEMPLATE) if \
+            hasattr(page, "created_at") else ""
+    except (ValueError, TypeError):
+        page_view.created_date = ""
 
-        for url in page_urls:
-            page = course.get_page(url)
-
-            page_view = pageView()
-
-            # ID
-            page_view.id = page.id if hasattr(page, "id") else 0
-
-            # Title
-            page_view.title = str(page.title) if hasattr(page, "title") else ""
-            # Body
-            page_view.body = str(page.body) if hasattr(page, "body") else ""
-            # Date created
-            try:
-                page_view.created_date = dateutil.parser.parse(page.created_at).strftime(DATE_TEMPLATE) if \
-                    hasattr(page, "created_at") else ""
-            except (ValueError, TypeError):
-                page_view.created_date = ""
-                
-            # Date last updated
-            try:
-                page_view.last_updated_date = dateutil.parser.parse(page.updated_at).strftime(DATE_TEMPLATE) if \
-                    hasattr(page, "updated_at") else ""
-            except (ValueError, TypeError):
-                page_view.last_updated_date = ""
-
-            page_views.append(page_view)
-            extraction_stats.pages_found += 1
-    except Exception as e:
-        error_type, message = CanvasErrorHandler.handle_canvas_exception(
-            e, "page download"
-        )
-        CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
-        extraction_stats.error_count += 1
-
-    return page_views
-
-
-def findCourseAssignments(course):
-    assignment_views = []
-
-    # Get all assignments
-    assignments = course.get_assignments()
-    assignments_list = list(assignments)  # Convert to list for consistency
-    
+    # Date last updated
     try:
-        for assignment in assignments_list:
-            # Create a new assignment view
-            assignment_view = assignmentView()
+        page_view.last_updated_date = dateutil.parser.parse(page.updated_at).strftime(DATE_TEMPLATE) if \
+            hasattr(page, "updated_at") else ""
+    except (ValueError, TypeError):
+        page_view.last_updated_date = ""
 
-            #ID
-            assignment_view.id = assignment.id if \
-                hasattr(assignment, "id") else 0
+    extraction_stats.pages_found += 1
+    return page_view
 
-            # Title
-            assignment_view.title = makeValidFilename(str(assignment.name)) if \
-                hasattr(assignment, "name") else ""
-            # Description
-            assignment_view.description = str(assignment.description) if \
-                hasattr(assignment, "description") else ""
-            
-            # Assigned date
-            try:
-                assignment_view.assigned_date = dateutil.parser.parse(assignment.created_at).strftime(DATE_TEMPLATE) if \
-                    hasattr(assignment, "created_at") and assignment.created_at else ""
-            except (ValueError, TypeError):
-                assignment_view.assigned_date = ""
-            
-            # Due date
-            try:
-                assignment_view.due_date = dateutil.parser.parse(assignment.due_at).strftime(DATE_TEMPLATE) if \
-                    hasattr(assignment, "due_at") and assignment.due_at else ""
-            except (ValueError, TypeError):
-                assignment_view.due_date = ""
 
-            # HTML Url
-            assignment_view.html_url = assignment.html_url if \
-                hasattr(assignment, "html_url") else ""   
-            # External URL
-            assignment_view.ext_url = str(assignment.url) if \
-                hasattr(assignment, "url") else ""
-            # Other URL (more up-to-date)
-            assignment_view.updated_url = str(assignment.submissions_download_url).split("submissions?")[0] if \
-                hasattr(assignment, "submissions_download_url") else ""
-
-            try:
-                try: # Download all submissions for entire class
-                    submissions = assignment.get_submissions()
-                    submissions[0] # Trigger Unauthorized if not allowed
-                except (Unauthorized, Forbidden) as e:
-                    error_type, message = CanvasErrorHandler.handle_canvas_exception(
-                        e, "class submission download"
-                    )
-                    if error_type == "student_limitation":
-                        extraction_stats.student_limitation_warnings += 1
-                        if extraction_stats.student_limitation_warnings == 1:
-                            print(f"    Note: Not authorized to download every student's assignment submission. Downloading submission for user {USER_ID} only.")
-                    else:
-                        CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
-                        extraction_stats.error_count += 1
-                    
-                    # Download submission for this user only
-                    submissions = [assignment.get_submission(USER_ID)]
-                submissions[0] #throw error if no submissions found at all but without error
-            except (ResourceDoesNotExist, NameError, IndexError) as e:
-                error_type, message = CanvasErrorHandler.handle_canvas_exception(
-                    e, "submission retrieval"
-                )
-                CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
-                extraction_stats.error_count += 1
-            except Exception as e:
-                error_type, message = CanvasErrorHandler.handle_canvas_exception(
-                    e, "submission retrieval"
-                )
-                CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
-                extraction_stats.error_count += 1
-            else:
-                try:
-                    for submission in submissions:
-
-                        sub_view = submissionView()
-
-                        # Submission ID
-                        sub_view.id = submission.id if \
-                            hasattr(submission, "id") else 0
-                            
-                        # My grade
-                        sub_view.grade = str(submission.grade) if \
-                            hasattr(submission, "grade") else ""
-                        # My raw score
-                        sub_view.raw_score = str(submission.score) if \
-                            hasattr(submission, "score") else ""
-                        # Total possible score
-                        sub_view.total_possible_points = str(assignment.points_possible) if \
-                            hasattr(assignment, "points_possible") else ""
-                        # Submission comments
-                        sub_view.submission_comments = str(submission.submission_comments) if \
-                            hasattr(submission, "submission_comments") else ""
-                        # Attempt
-                        sub_view.attempt = submission.attempt if \
-                            hasattr(submission, "attempt") and submission.attempt is not None else 0
-                        # User ID
-                        sub_view.user_id = str(submission.user_id) if \
-                            hasattr(submission, "user_id") else ""
-                            
-                        # Submission URL
-                        sub_view.preview_url = str(submission.preview_url) if \
-                            hasattr(submission, "preview_url") else ""
-                        #   External URL
-                        sub_view.ext_url = str(submission.url) if \
-                            hasattr(submission, "url") else ""
-
-                        try:
-                            submission.attachments
-                        except AttributeError:
-                            pass  # No attachments message removed for cleaner output
-                        else:
-                            attachment_count = len(submission.attachments) if submission.attachments else 0
-                            if attachment_count > 0:
-                                print(f"        Found {attachment_count} attachments")
-                            for attachment in submission.attachments:
-                                attach_view = attachmentView()
-                                attach_view.url = attachment.url
-                                attach_view.id = attachment.id
-                                attach_view.filename = attachment.filename
-                                sub_view.attachments.append(attach_view)
-                            assignment_view.submissions.append(sub_view)
-                            extraction_stats.submissions_found += 1
-                except Exception as e:
-                    error_type, message = CanvasErrorHandler.handle_canvas_exception(
-                        e, "submission processing"
-                    )
-                    CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
-                    extraction_stats.error_count += 1
-
-            assignment_views.append(assignment_view)
-            extraction_stats.assignments_found += 1
+async def findCourseAssignments(course):
+    try:
+        # Get all assignments
+        assignments_list = await canvas.getAll(f"courses/{course.id}/assignments")
     except Exception as e:
         error_type, message = CanvasErrorHandler.handle_canvas_exception(
             e, "course assignments processing"
         )
         CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
         extraction_stats.error_count += 1
+        return []
 
-    return assignment_views
+    results = await asyncio.gather(
+        *(getAssignmentView(course, assignment) for assignment in assignments_list),
+        return_exceptions=True,
+    )
+    return _collectResults(results, "course assignments processing")
 
 
-def findCourseAnnouncements(course):
-    announcement_views = []
+async def getAssignmentView(course, assignment):
+    global own_submission_note_shown
 
+    # Create a new assignment view
+    assignment_view = assignmentView()
+
+    #ID
+    assignment_view.id = assignment.id if \
+        hasattr(assignment, "id") else 0
+
+    # Title
+    assignment_view.title = makeValidFilename(str(assignment.name)) if \
+        hasattr(assignment, "name") else ""
+    # Description
+    assignment_view.description = str(assignment.description) if \
+        hasattr(assignment, "description") else ""
+
+    # Assigned date
     try:
-        announcements = course.get_discussion_topics(only_announcements=True)
+        assignment_view.assigned_date = dateutil.parser.parse(assignment.created_at).strftime(DATE_TEMPLATE) if \
+            hasattr(assignment, "created_at") and assignment.created_at else ""
+    except (ValueError, TypeError):
+        assignment_view.assigned_date = ""
 
-        for announcement in announcements:
-            discussion_view = getDiscussionView(announcement)
+    # Due date
+    try:
+        assignment_view.due_date = dateutil.parser.parse(assignment.due_at).strftime(DATE_TEMPLATE) if \
+            hasattr(assignment, "due_at") and assignment.due_at else ""
+    except (ValueError, TypeError):
+        assignment_view.due_date = ""
 
-            announcement_views.append(discussion_view)
-            extraction_stats.announcements_found += 1
+    # HTML Url
+    assignment_view.html_url = assignment.html_url if \
+        hasattr(assignment, "html_url") else ""
+    # External URL
+    assignment_view.ext_url = str(assignment.url) if \
+        hasattr(assignment, "url") else ""
+    # Other URL (more up-to-date)
+    assignment_view.updated_url = str(assignment.submissions_download_url).split("submissions?")[0] if \
+        hasattr(assignment, "submissions_download_url") else ""
+
+    submissions_path = f"courses/{course.id}/assignments/{assignment.id}/submissions"
+    try:
+        try: # Download all submissions for entire class
+            submissions = await canvas.getAll(submissions_path, factory=_submissionObject)
+        except (Unauthorized, Forbidden) as e:
+            error_type, message = CanvasErrorHandler.handle_canvas_exception(
+                e, "class submission download"
+            )
+            if error_type == "student_limitation":
+                extraction_stats.student_limitation_warnings += 1
+                if not own_submission_note_shown:
+                    own_submission_note_shown = True
+                    log(f"    Note: Not authorized to download every student's assignment submission. Downloading submission for user {USER_ID} only.")
+            else:
+                CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
+                extraction_stats.error_count += 1
+
+            # Download submission for this user only
+            submissions = [await canvas.get(f"{submissions_path}/self", factory=_submissionObject)]
+        submissions[0] #throw error if no submissions found at all but without error
+    except (ResourceDoesNotExist, NameError, IndexError) as e:
+        error_type, message = CanvasErrorHandler.handle_canvas_exception(
+            e, "submission retrieval"
+        )
+        CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
+        extraction_stats.error_count += 1
+    except Exception as e:
+        error_type, message = CanvasErrorHandler.handle_canvas_exception(
+            e, "submission retrieval"
+        )
+        CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
+        extraction_stats.error_count += 1
+    else:
+        try:
+            for submission in submissions:
+
+                sub_view = submissionView()
+
+                # Submission ID
+                sub_view.id = submission.id if \
+                    hasattr(submission, "id") else 0
+
+                # My grade
+                sub_view.grade = str(submission.grade) if \
+                    hasattr(submission, "grade") else ""
+                # My raw score
+                sub_view.raw_score = str(submission.score) if \
+                    hasattr(submission, "score") else ""
+                # Total possible score
+                sub_view.total_possible_points = str(assignment.points_possible) if \
+                    hasattr(assignment, "points_possible") else ""
+                # Submission comments
+                sub_view.submission_comments = str(submission.submission_comments) if \
+                    hasattr(submission, "submission_comments") else ""
+                # Attempt
+                sub_view.attempt = submission.attempt if \
+                    hasattr(submission, "attempt") and submission.attempt is not None else 0
+                # User ID
+                sub_view.user_id = str(submission.user_id) if \
+                    hasattr(submission, "user_id") else ""
+
+                # Submission URL
+                sub_view.preview_url = str(submission.preview_url) if \
+                    hasattr(submission, "preview_url") else ""
+                #   External URL
+                sub_view.ext_url = str(submission.url) if \
+                    hasattr(submission, "url") else ""
+
+                attachment_count = len(submission.attachments)
+                if attachment_count > 0:
+                    log(f"        Found {attachment_count} attachments")
+                for attachment in submission.attachments:
+                    attach_view = attachmentView()
+                    attach_view.url = attachment.url
+                    attach_view.id = attachment.id
+                    attach_view.filename = attachment.filename
+                    sub_view.attachments.append(attach_view)
+                assignment_view.submissions.append(sub_view)
+                extraction_stats.submissions_found += 1
+        except Exception as e:
+            error_type, message = CanvasErrorHandler.handle_canvas_exception(
+                e, "submission processing"
+            )
+            CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
+            extraction_stats.error_count += 1
+
+    extraction_stats.assignments_found += 1
+    return assignment_view
+
+
+async def findCourseAnnouncements(course):
+    try:
+        announcements = await canvas.getAll(f"courses/{course.id}/discussion_topics", only_announcements="true")
     except Exception as e:
         error_type, message = CanvasErrorHandler.handle_canvas_exception(
             e, "announcement processing"
         )
         CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
         extraction_stats.error_count += 1
+        return []
 
+    results = await asyncio.gather(
+        *(getDiscussionView(course, announcement) for announcement in announcements),
+        return_exceptions=True,
+    )
+    announcement_views = _collectResults(results, "announcement processing")
+    extraction_stats.announcements_found += len(announcement_views)
     return announcement_views
 
 
-def getDiscussionView(discussion_topic):
+async def getDiscussionView(course, discussion_topic):
     # Create discussion view
     discussion_view = discussionView()
 
@@ -792,113 +993,104 @@ def getDiscussionView(discussion_topic):
 
     # URL
     discussion_view.url = str(discussion_topic.html_url) if hasattr(discussion_topic, "html_url") else ""
-    
+
     # Keeps track of how many topic_entries there are.
     topic_entries_counter = 0
 
     # Topic entries
     if hasattr(discussion_topic, "discussion_subentry_count") and discussion_topic.discussion_subentry_count > 0:
-        # Need to get replies to entries recursively?
-
-        discussion_topic_entries = discussion_topic.get_topic_entries()
-
+        entries_path = f"courses/{course.id}/discussion_topics/{discussion_topic.id}/entries"
         try:
-            for topic_entry in discussion_topic_entries:
-                topic_entries_counter += 1
-                
-                # Create new discussion view for the topic_entry
-                topic_entry_view = topicEntryView()
+            discussion_topic_entries = await canvas.getAll(entries_path)
+            topic_entries_counter = len(discussion_topic_entries)
 
-                # ID
-                topic_entry_view.id = topic_entry.id if hasattr(topic_entry, "id") else 0
-                # Author
-                topic_entry_view.author = str(topic_entry.user_name) if hasattr(topic_entry, "user_name") else ""
-                # Posted date
-                try:
-                    topic_entry_view.posted_date = dateutil.parser.parse(topic_entry.created_at).strftime("%B %d, %Y %I:%M %p") if \
-                        hasattr(topic_entry, "created_at") and topic_entry.created_at else ""
-                except (ValueError, TypeError):
-                    topic_entry_view.posted_date = ""
-                # Body
-                topic_entry_view.body = str(topic_entry.message) if hasattr(topic_entry, "message") else ""
-
-                # Get this topic's replies
-                topic_entry_replies = topic_entry.get_replies()
-
-                try:
-                    for topic_reply in topic_entry_replies:
-                        # Create new topic reply view
-                        topic_reply_view = topicReplyView()
-                        
-                        # ID
-                        topic_reply_view.id = topic_reply.id if hasattr(topic_reply, "id") else 0
-
-                        # Author
-                        topic_reply_view.author = str(topic_reply.user_name) if hasattr(topic_reply, "user_name") else ""
-                        # Posted Date
-                        try:
-                            topic_reply_view.posted_date = dateutil.parser.parse(topic_reply.created_at).strftime("%B %d, %Y %I:%M %p") if \
-                                hasattr(topic_reply, "created_at") and topic_reply.created_at else ""
-                        except (ValueError, TypeError):
-                            topic_reply_view.posted_date = ""
-                        # Body
-                        topic_reply_view.body = str(topic_reply.message) if hasattr(topic_reply, "message") else ""
-
-                        topic_entry_view.topic_replies.append(topic_reply_view)
-                except Exception as e:
-                    error_type, message = CanvasErrorHandler.handle_canvas_exception(
-                        e, "discussion topic reply processing"
-                    )
-                    CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
-                    if error_type == "student_limitation":
-                        extraction_stats.student_limitation_warnings += 1
-                    elif error_type == "not_found":
-                        pass  # Already handled by log_error
-                    else:
-                        extraction_stats.error_count += 1
-
-                discussion_view.topic_entries.append(topic_entry_view)
+            discussion_view.topic_entries = await asyncio.gather(
+                *(getTopicEntryView(entries_path, topic_entry) for topic_entry in discussion_topic_entries)
+            )
         except Exception as e:
             error_type, message = CanvasErrorHandler.handle_canvas_exception(
                 e, "discussion topic entry processing"
             )
             CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
-            if error_type == "student_limitation":
-                extraction_stats.student_limitation_warnings += 1
-            elif error_type == "not_found":
-                pass  # Already handled by log_error
-            else:
-                extraction_stats.error_count += 1
-        
-    # Amount of pages  
+            _countError(error_type)
+
+    # Amount of pages
     discussion_view.amount_pages = int(topic_entries_counter/50) + 1 # Typically 50 topic entries are stored on a page before it creates another page.
-    
+
     return discussion_view
 
 
-def findCourseDiscussions(course):
-    discussion_views = []
+async def getTopicEntryView(entries_path, topic_entry):
+    # Create new discussion view for the topic_entry
+    topic_entry_view = topicEntryView()
+
+    # ID
+    topic_entry_view.id = topic_entry.id if hasattr(topic_entry, "id") else 0
+    # Author
+    topic_entry_view.author = str(topic_entry.user_name) if hasattr(topic_entry, "user_name") else ""
+    # Posted date
+    try:
+        topic_entry_view.posted_date = dateutil.parser.parse(topic_entry.created_at).strftime("%B %d, %Y %I:%M %p") if \
+            hasattr(topic_entry, "created_at") and topic_entry.created_at else ""
+    except (ValueError, TypeError):
+        topic_entry_view.posted_date = ""
+    # Body
+    topic_entry_view.body = str(topic_entry.message) if hasattr(topic_entry, "message") else ""
 
     try:
-        discussion_topics = course.get_discussion_topics()
+        # Get this topic's replies
+        topic_entry_replies = await canvas.getAll(f"{entries_path}/{topic_entry.id}/replies")
 
-        for discussion_topic in discussion_topics:
-            discussion_view = None
-            discussion_view = getDiscussionView(discussion_topic)
+        for topic_reply in topic_entry_replies:
+            # Create new topic reply view
+            topic_reply_view = topicReplyView()
 
-            discussion_views.append(discussion_view)
-            extraction_stats.discussions_found += 1
+            # ID
+            topic_reply_view.id = topic_reply.id if hasattr(topic_reply, "id") else 0
+
+            # Author
+            topic_reply_view.author = str(topic_reply.user_name) if hasattr(topic_reply, "user_name") else ""
+            # Posted Date
+            try:
+                topic_reply_view.posted_date = dateutil.parser.parse(topic_reply.created_at).strftime("%B %d, %Y %I:%M %p") if \
+                    hasattr(topic_reply, "created_at") and topic_reply.created_at else ""
+            except (ValueError, TypeError):
+                topic_reply_view.posted_date = ""
+            # Body
+            topic_reply_view.body = str(topic_reply.message) if hasattr(topic_reply, "message") else ""
+
+            topic_entry_view.topic_replies.append(topic_reply_view)
+    except Exception as e:
+        error_type, message = CanvasErrorHandler.handle_canvas_exception(
+            e, "discussion topic reply processing"
+        )
+        CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
+        _countError(error_type)
+
+    return topic_entry_view
+
+
+async def findCourseDiscussions(course):
+    try:
+        discussion_topics = await canvas.getAll(f"courses/{course.id}/discussion_topics")
     except Exception as e:
         error_type, message = CanvasErrorHandler.handle_canvas_exception(
             e, "discussion processing"
         )
         CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
         extraction_stats.error_count += 1
+        return []
 
+    results = await asyncio.gather(
+        *(getDiscussionView(course, discussion_topic) for discussion_topic in discussion_topics),
+        return_exceptions=True,
+    )
+    discussion_views = _collectResults(results, "discussion processing")
+    extraction_stats.discussions_found += len(discussion_views)
     return discussion_views
 
 
-def getCourseView(course):
+async def getCourseView(course):
     course_view = courseView()
 
     # Course ID
@@ -913,32 +1105,57 @@ def getCourseView(course):
     # Course name
     course_view.name = course.name if hasattr(course, "name") else ""
 
-    print(f"Working on: {course_view.term}: {course_view.name}")
+    log(f"Working on: {course_view.term}: {course_view.name}")
 
-    # Track HTML pages saved per course
-    html_pages_saved_in_course = 0
-
-    # Course assignments
-    print("  Getting assignments")
-    course_view.assignments = findCourseAssignments(course)
-    print(f"    Found {len(course_view.assignments)} assignments")
-
-    # Course announcements
-    print("  Getting announcements")
-    course_view.announcements = findCourseAnnouncements(course)
-    print(f"    Found {len(course_view.announcements)} announcements")
-
-    # Course discussions
-    print("  Getting discussions")
-    course_view.discussions = findCourseDiscussions(course)
-    print(f"    Found {len(course_view.discussions)} discussions")
-
-    # Course pages
-    print("  Getting pages")
-    course_view.pages = findCoursePages(course)
-    print(f"    Found {len(course_view.pages)} pages")
+    # These only depend on the course, so fetch them all concurrently.
+    log("  Getting assignments, announcements, discussions, pages and modules; downloading files")
+    (course_view.assignments, course_view.announcements, course_view.discussions,
+     course_view.pages, course_view.modules, _) = await asyncio.gather(
+        findCourseAssignments(course),
+        findCourseAnnouncements(course),
+        findCourseDiscussions(course),
+        findCoursePages(course),
+        findCourseModules(course, course_view),
+        downloadCourseFiles(course, course_view),
+    )
+    log(f"    Found {len(course_view.assignments)} assignments")
+    log(f"    Found {len(course_view.announcements)} announcements")
+    log(f"    Found {len(course_view.discussions)} discussions")
+    log(f"    Found {len(course_view.pages)} pages")
 
     return course_view
+
+
+async def exportCourse(course):
+    """Export one course. Its console output is collected and printed as one block when it finishes."""
+    output = []
+    _course_log.set(output)  # each course runs in its own task, so this only affects this course
+    try:
+        course_view = await getCourseView(course)
+
+        log("  Downloading submission attachments")
+        await download_submission_attachments(course, course_view)
+
+        log("  Exporting all course data")
+        exportAllCourseData(course_view)
+
+        # Show mini-summary for this course
+        assignments_count = len(course_view.assignments)
+        submissions_count = sum(len(a.submissions) for a in course_view.assignments)
+        modules_count = len(course_view.modules)
+        pages_count = len(course_view.pages)
+        announcements_count = len(course_view.announcements)
+        discussions_count = len(course_view.discussions)
+
+        log(f"  ✓ Course data exported:")
+        log(f"    • {assignments_count} assignments with {submissions_count} submissions (JSON)")
+        log(f"    • {modules_count} modules (JSON)")
+        log(f"    • {pages_count} pages (JSON)")
+        log(f"    • {announcements_count} announcements (JSON)")
+        log(f"    • {discussions_count} discussions (JSON)")
+        return course_view
+    finally:
+        print("\n".join(output) + "\n")
 
 
 def exportAllCourseData(course_view):
@@ -954,12 +1171,12 @@ def exportAllCourseData(course_view):
     course_output_path = os.path.join(course_output_dir,
                                       course_view.course_code + ".json")
 
-    print(f"    Exporting JSON data for {course_view.course_code}...")
+    log(f"    Exporting JSON data for {course_view.course_code}...")
     with open(course_output_path, "w") as out_file:
         out_file.write(json_str)
-        
+
     extraction_stats.json_files_created += 1
-    print(f"      ✓ Data saved to: {course_output_path}")
+    log(f"      ✓ Data saved to: {course_output_path}")
 
 def _download_page_if_not_exists(url, output_path, cookies_path, additional_args=(), verbose=False):
     """
@@ -1208,51 +1425,105 @@ def downloadCourseDiscussionPages(api_url, course_view, cookies_path, verbose=Fa
                 pages_saved += 1
     return pages_saved
 
+async def exportAllCourses():
+    """Check the credentials, then export every course concurrently. Returns course views in course-list order."""
+    global canvas, USER_ID
+
+    auth_description = "API key" if API_KEY else f"browser cookies from {COOKIES_PATH}"
+    print(f"\nConnecting to Canvas using {auth_description}…\n")
+
+    async with CanvasClient(API_URL, args.concurrency, api_key=API_KEY, cookies_path=COOKIES_PATH) as canvas:
+        # Test the connection and credentials
+        try:
+            user = await canvas.get("users/self")
+            print(f"Successfully authenticated as: {user.name} (ID: {user.id})")
+            if USER_ID and user.id != USER_ID:
+                print(f"Warning: Authenticated user ID ({user.id}) does not match configured USER_ID ({USER_ID})")
+            USER_ID = user.id
+        except Exception as e:
+            error_type, message = CanvasErrorHandler.handle_canvas_exception(
+                e, "Canvas authentication"
+            )
+            if CanvasErrorHandler.is_fatal_error(error_type):
+                print(f"FATAL: {message}")
+                sys.exit(1)
+            else:
+                CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
+
+        print(f"Creating output directory: {DL_LOCATION}\n")
+        os.makedirs(DL_LOCATION, exist_ok=True)
+
+        print("Getting list of all courses\n")
+        courses_list = await asyncio.gather(
+            canvas.getAll("courses", enrollment_state="active", **{"include[]": "term"}),
+            canvas.getAll("courses", enrollment_state="completed", **{"include[]": "term"}),
+        )
+
+        skip = set(COURSES_TO_SKIP)
+        courses = [
+            course for courses in courses_list for course in courses
+            if not (course.id in skip or not hasattr(course, "name") or not hasattr(course, "term"))
+        ]
+
+        print(f"Exporting {len(courses)} courses concurrently "
+              f"(at most {args.concurrency} Canvas requests in flight)\n")
+        return await asyncio.gather(*(exportCourse(course) for course in courses))
+
+
 if __name__ == "__main__":
 
     print("Welcome to the Canvas Student Data Export Tool\n")
 
     parser = argparse.ArgumentParser(description="Export nearly all of a student's Canvas LMS data.")
-    parser.add_argument("-c", "--config", default="credentials.yaml", help="Path to YAML credentials file (default: credentials.yaml)")
+    parser.add_argument("-c", "--config", help="Path to YAML credentials file (default: credentials.yml)")
     parser.add_argument("-o", "--output", default="./output", help="Directory to store exported data (default: ./output)")
+    parser.add_argument("-j", "--concurrency", type=int, default=8, help="Maximum number of concurrent Canvas requests (default: 8)")
     parser.add_argument("--singlefile", action="store_true", help="Enable HTML snapshot capture with SingleFile.")
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose output for debugging.")
     parser.add_argument("--version", action="version", version="Canvas Student Data Export Tool 1.0")
 
     args = parser.parse_args()
+    if args.concurrency < 1:
+        parser.error("--concurrency must be at least 1")
+
+    if args.config is None:
+        # The default used to be credentials.yaml; keep reading it when it's the only one present.
+        use_legacy_name = not os.path.exists("credentials.yml") and os.path.exists("credentials.yaml")
+        args.config = "credentials.yaml" if use_legacy_name else "credentials.yml"
 
     # Load credentials from YAML
     creds = _load_credentials(args.config)
-    
-    # Validate credentials
-    required = ["API_URL", "API_KEY", "USER_ID"]
-    missing = [k for k in required if not creds.get(k)]
 
-    # COOKIES_PATH is required if singlefile is active, but it can be missing.
+    # Validate credentials: API_KEY or COOKIES_PATH authenticates API requests
+    missing = [] if creds.get("API_URL") else ["API_URL"]
+    if not creds.get("API_KEY") and not creds.get("COOKIES_PATH"):
+        missing.append("API_KEY or COOKIES_PATH")
+
+    # COOKIES_PATH is also required for SingleFile snapshots
     if args.singlefile:
         print("Note: --singlefile is enabled. Please ensure your browser cookies")
         print("      are fresh by logging into Canvas and then re-exporting")
         print("      them using the chrome extension right before running this script.\n")
         input("Press Enter to continue...")
-        if "COOKIES_PATH" not in creds or not creds["COOKIES_PATH"]:
+        if creds.get("API_KEY") and not creds.get("COOKIES_PATH"):
             missing.append("COOKIES_PATH")
 
     if missing:
         print(f"Error: {args.config} is missing required field(s): {', '.join(missing)}.")
-        print("Please create the YAML file with the following structure:\n"
-              "API_URL: https://<your>.instructure.com\n"
-              "API_KEY: <your key>\n"
-              "USER_ID: 123456\n"
-              "COOKIES_PATH: path/to/cookies.txt\n")
+        print("Copy credentials.yml.example to credentials.yml and fill it in.")
         sys.exit(1)
 
     # Populate globals expected throughout the script
     API_URL = creds["API_URL"].strip().rstrip('/')
-    API_KEY = creds["API_KEY"].strip()  # Remove leading/trailing whitespace which is a common issue
-    USER_ID = creds["USER_ID"]
-    # Use .get() to safely access optional/conditionally required keys
-    COOKIES_PATH = creds.get("COOKIES_PATH", "")
+    API_KEY = str(creds.get("API_KEY") or "").strip()  # Remove leading/trailing whitespace which is a common issue
+    COOKIES_PATH = creds.get("COOKIES_PATH") or ""
+    # Optional: only used to warn when the credentials belong to a different user
+    USER_ID = creds.get("USER_ID", 0)
     COURSES_TO_SKIP = creds.get("COURSES_TO_SKIP", [])
+
+    if COOKIES_PATH and (not API_KEY or args.singlefile) and not os.path.exists(COOKIES_PATH):
+        print(f"Error: cookies file not found: {COOKIES_PATH}")
+        sys.exit(1)
 
     chrome_path_override = creds.get("CHROME_PATH")
     if chrome_path_override:
@@ -1269,104 +1540,38 @@ if __name__ == "__main__":
     # Update output directory
     DL_LOCATION = args.output
 
-    print("\nConnecting to Canvas…\n")
+    all_courses_views = asyncio.run(exportAllCourses())
 
-    # Initialize a new Canvas object
-    canvas = Canvas(API_URL, API_KEY)
-    
-    # Test the connection and API key
-    try:
-        user = canvas.get_current_user()
-        print(f"Successfully authenticated as: {user.name} (ID: {user.id})")
-        if user.id != USER_ID:
-            print(f"Warning: Authenticated user ID ({user.id}) does not match configured USER_ID ({USER_ID})")
-    except Exception as e:
-        error_type, message = CanvasErrorHandler.handle_canvas_exception(
-            e, "Canvas authentication"
-        )
-        if CanvasErrorHandler.is_fatal_error(error_type):
-            print(f"FATAL: {message}")
-            sys.exit(1)
-        else:
-            CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
- 
-    print(f"Creating output directory: {DL_LOCATION}\n")
-    os.makedirs(DL_LOCATION, exist_ok=True)
- 
-    all_courses_views = []
-
-    print("Getting list of all courses\n")
-    courses_list = [
-        canvas.get_courses(enrollment_state = "active", include="term"),
-        canvas.get_courses(enrollment_state = "completed", include="term")
-    ]
-
-    skip = set(COURSES_TO_SKIP)
-
-
-    if COOKIES_PATH and args.singlefile:
+    # SingleFile drives a real browser per page, so snapshots run one at a time
+    # after the concurrent API export.
+    if args.singlefile:
+        print("Capturing HTML snapshots with SingleFile\n")
         print("  Downloading course list page")
         downloadCourseHTML(API_URL, COOKIES_PATH, verbose=args.verbose)
 
-    for courses in courses_list:
-        for course in courses:
-            if course.id in skip or not hasattr(course, "name") or not hasattr(course, "term"):
-                continue
-            
+        for course_view in all_courses_views:
             html_pages_saved_in_course = 0
+            print(f"Working on: {course_view.term}: {course_view.name}")
 
-            course_view = getCourseView(course)
+            print("  Downloading course home page")
+            html_pages_saved_in_course += downloadCourseHomePageHTML(API_URL, course_view, COOKIES_PATH, verbose=args.verbose)
 
-            all_courses_views.append(course_view)
+            print("  Downloading course grades")
+            html_pages_saved_in_course += downloadCourseGradesHTML(API_URL, course_view, COOKIES_PATH, verbose=args.verbose)
 
-            print("  Downloading all files")
-            downloadCourseFiles(course, course_view)
+            print("  Downloading assignment pages")
+            html_pages_saved_in_course += downloadAssignmentPages(API_URL, course_view, COOKIES_PATH, verbose=args.verbose)
 
-            print("  Downloading submission attachments")
-            download_submission_attachments(course, course_view)
+            print("  Downloading course module pages")
+            html_pages_saved_in_course += downloadCourseModulePages(API_URL, course_view, COOKIES_PATH, verbose=args.verbose)
 
-            print("  Getting modules and downloading module files")
-            course_view.modules = findCourseModules(course, course_view)
+            print("  Downloading course announcements pages")
+            html_pages_saved_in_course += downloadCourseAnnouncementPages(API_URL, course_view, COOKIES_PATH, verbose=args.verbose)
 
-            if COOKIES_PATH and args.singlefile:
-                print("  Downloading course home page")
-                html_pages_saved_in_course += downloadCourseHomePageHTML(API_URL, course_view, COOKIES_PATH, verbose=args.verbose)
+            print("  Downloading course discussion pages")
+            html_pages_saved_in_course += downloadCourseDiscussionPages(API_URL, course_view, COOKIES_PATH, verbose=args.verbose)
 
-                print("  Downloading course grades")
-                html_pages_saved_in_course += downloadCourseGradesHTML(API_URL, course_view, COOKIES_PATH, verbose=args.verbose)
-
-                print("  Downloading assignment pages")
-                html_pages_saved_in_course += downloadAssignmentPages(API_URL, course_view, COOKIES_PATH, verbose=args.verbose)
-
-                print("  Downloading course module pages")
-                html_pages_saved_in_course += downloadCourseModulePages(API_URL, course_view, COOKIES_PATH, verbose=args.verbose)
-
-                print("  Downloading course announcements pages")
-                html_pages_saved_in_course += downloadCourseAnnouncementPages(API_URL, course_view, COOKIES_PATH, verbose=args.verbose)   
-
-                print("  Downloading course discussion pages")
-                html_pages_saved_in_course += downloadCourseDiscussionPages(API_URL, course_view, COOKIES_PATH, verbose=args.verbose)
-
-            print("  Exporting all course data")
-            exportAllCourseData(course_view)
-            
-            # Show mini-summary for this course
-            assignments_count = len(course_view.assignments)
-            submissions_count = sum(len(a.submissions) for a in course_view.assignments)
-            modules_count = len(course_view.modules)
-            pages_count = len(course_view.pages)
-            announcements_count = len(course_view.announcements)
-            discussions_count = len(course_view.discussions)
-            
-            print(f"  ✓ Course data exported:")
-            print(f"    • {assignments_count} assignments with {submissions_count} submissions (JSON)")
-            print(f"    • {modules_count} modules (JSON)")
-            print(f"    • {pages_count} pages (JSON)")
-            print(f"    • {announcements_count} announcements (JSON)")
-            print(f"    • {discussions_count} discussions (JSON)")
-            if COOKIES_PATH and args.singlefile:
-                print(f"    • {html_pages_saved_in_course} HTML snapshots saved")
-            print()
+            print(f"    • {html_pages_saved_in_course} HTML snapshots saved\n")
 
     print("Exporting data from all courses combined as one file: "
           "all_output.json")
@@ -1376,7 +1581,7 @@ if __name__ == "__main__":
 
     with open(all_output_path, "w") as out_file:
         out_file.write(json_str)
-    
+
     extraction_stats.json_files_created += 1
     print(f"Combined JSON data exported to: {all_output_path}")
 
