@@ -1,6 +1,5 @@
 beautifulsoup4
-requests
 jsonpickle
-canvasapi
+httpx
 python-dateutil
 PyYAML
