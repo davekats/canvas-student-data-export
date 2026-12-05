@@ -284,7 +284,7 @@ class CanvasOAuthToken:
         return self._access_token
 
 
-def _install_token_refresh(canvas, oauth_token):
+def _install_token_refresh(canvas: Canvas, oauth_token: CanvasOAuthToken) -> None:
     """Keep every canvasapi request on a live OAuth access token.
 
     canvasapi exposes no public requester accessor, so this wraps Requester.request
@@ -292,7 +292,12 @@ def _install_token_refresh(canvas, oauth_token):
     genuine permission error; one forced renewal tells them apart, because a real
     permission error simply repeats on the retry.
     """
-    requester = canvas._Canvas__requester
+    requester = getattr(canvas, "_Canvas__requester", None)
+    if requester is None:
+        raise RuntimeError(
+            "canvasapi no longer exposes Canvas._Canvas__requester, so OAuth token "
+            "renewal cannot be installed."
+        )
     request = requester.request
 
     def request_with_refresh(*args, **kwargs):
@@ -311,7 +316,13 @@ def _install_token_refresh(canvas, oauth_token):
     requester.request = request_with_refresh
 
 
-def _authenticate(creds, candidates, api_url, user_id, verbose):
+def _authenticate(
+    creds: dict,
+    candidates: List[str],
+    api_url: str,
+    user_id: int,
+    verbose: bool,
+) -> Canvas:
     """Return a Canvas client authenticated by the first method Canvas accepts.
 
     A complete block can still hold a stale or revoked credential, so every
@@ -325,7 +336,7 @@ def _authenticate(creds, candidates, api_url, user_id, verbose):
             if mode == "token":
                 # Trim whitespace: a padded key is a common cause of a rejection.
                 access_token = creds["API_KEY"].strip()
-            else:
+            elif mode == "oauth":
                 print("  Requesting a Canvas OAuth access token")
                 oauth_token = CanvasOAuthToken(
                     api_url,
@@ -334,6 +345,8 @@ def _authenticate(creds, candidates, api_url, user_id, verbose):
                     creds["OAUTH_REFRESH_TOKEN"].strip(),
                 )
                 access_token = oauth_token.refresh()
+            else:
+                raise ValueError(f"Unsupported authentication mode: {mode!r}")
         except OAuthTokenError as error:
             failures.append(f"{mode}: {error}")
             continue
