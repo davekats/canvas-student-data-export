@@ -8,6 +8,7 @@ import unicodedata
 import argparse
 import sys
 import time
+from typing import List
 
 # external
 from bs4 import BeautifulSoup
@@ -151,7 +152,7 @@ class CredentialsError(Exception):
     """Raised when the credentials file cannot produce a usable authentication method."""
 
 
-def _auth_candidates(creds: dict, singlefile_enabled: bool, config_path: str) -> list[str]:
+def _auth_candidates(creds: dict, singlefile_enabled: bool, config_path: str) -> List[str]:
     """Return the authentication methods this file can attempt, in order.
 
     A method is a candidate only when every field it needs is present and
