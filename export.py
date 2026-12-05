@@ -7,6 +7,7 @@ import string
 import unicodedata
 import argparse
 import sys
+import time
 
 # external
 from bs4 import BeautifulSoup
@@ -174,6 +175,99 @@ def _auth_candidates(creds: dict, singlefile_enabled: bool, config_path: str) ->
             f"{config_path} has no usable authentication method: {'; '.join(failures)}."
         )
     return candidates
+
+
+class OAuthTokenError(Exception):
+    """Raised when Canvas cannot exchange the refresh token for an access token."""
+
+
+class CanvasOAuthToken:
+    """Exchange a provisioned refresh token for Canvas access tokens.
+
+    Developer keys created after October 2015 mint one-hour access tokens, so a
+    long export renews on the way. The refresh token itself is stable for
+    confidential clients; if Canvas returns a new one it is adopted for this run
+    and announced, because it is never written back to the credentials file.
+    """
+
+    REFRESH_MARGIN_SECONDS = 300.0
+
+    def __init__(self, api_url, client_id, client_secret, refresh_token, timeout=30.0):
+        self._token_url = api_url.rstrip("/") + OAUTH_TOKEN_PATH
+        self._client_id = client_id
+        self._client_secret = client_secret
+        self._refresh_token = refresh_token
+        self._timeout = timeout
+        self._access_token = ""
+        self._refresh_at = None
+
+    def access_token(self):
+        """Return a usable access token, exchanging or renewing it first when needed."""
+        if not self._access_token or (
+            self._refresh_at is not None and time.monotonic() >= self._refresh_at
+        ):
+            self.refresh()
+        return self._access_token
+
+    def refresh(self):
+        """Exchange the refresh token for a new access token and return it."""
+        try:
+            response = requests.post(
+                self._token_url,
+                data={
+                    "grant_type": "refresh_token",
+                    "client_id": self._client_id,
+                    "client_secret": self._client_secret,
+                    "refresh_token": self._refresh_token,
+                },
+                timeout=self._timeout,
+            )
+        except requests.RequestException as error:
+            raise OAuthTokenError(
+                f"Could not reach the Canvas OAuth token endpoint at {self._token_url}: {error}"
+            ) from error
+
+        try:
+            payload = response.json()
+        except ValueError as error:
+            raise OAuthTokenError(
+                "The Canvas OAuth token endpoint returned HTTP "
+                f"{response.status_code} with a non-JSON body."
+            ) from error
+
+        if not response.ok or payload.get("error"):
+            description = (
+                payload.get("error_description")
+                or payload.get("error")
+                or f"HTTP {response.status_code}"
+            )
+            raise OAuthTokenError(
+                f"Canvas rejected the OAuth token request: {description}. "
+                "Check OAUTH_CLIENT_ID, OAUTH_CLIENT_SECRET and OAUTH_REFRESH_TOKEN."
+            )
+
+        access_token = payload.get("access_token")
+        if not isinstance(access_token, str) or not access_token:
+            raise OAuthTokenError("The Canvas OAuth token endpoint returned no access_token.")
+        self._access_token = access_token
+
+        expires_in = payload.get("expires_in")
+        if isinstance(expires_in, (int, float)) and not isinstance(expires_in, bool) and expires_in > 0:
+            # Never renew so eagerly that a short-lived token is exchanged on every call.
+            self._refresh_at = time.monotonic() + expires_in - min(
+                self.REFRESH_MARGIN_SECONDS, expires_in / 2
+            )
+        else:
+            self._refresh_at = None
+
+        rotated = payload.get("refresh_token")
+        if isinstance(rotated, str) and rotated and rotated != self._refresh_token:
+            self._refresh_token = rotated
+            print(
+                "Note: Canvas rotated the refresh token. "
+                "Update OAUTH_REFRESH_TOKEN in your credentials file for future runs."
+            )
+        return self._access_token
 
 # Placeholder globals – will be overwritten in __main__ once we have parsed CLI args.
 API_URL = ""
