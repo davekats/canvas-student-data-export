@@ -45,6 +45,11 @@ class CanvasErrorHandler:
         elif isinstance(e, ResourceDoesNotExist):
             return "not_found", f"Resource not found for {operation_description}. It may have been deleted or moved."
         
+        elif isinstance(e, OAuthTokenError):
+            # A dead refresh token is an authentication failure wherever it surfaces;
+            # without this branch the per-item handlers would treat it as unknown_error.
+            return "authentication", str(e)
+
         elif isinstance(e, CanvasException):
             return "canvas_error", f"Canvas API error during {operation_description}: {str(e)}"
         
@@ -282,12 +287,17 @@ def _install_token_refresh(canvas, oauth_token):
     request = requester.request
 
     def request_with_refresh(*args, **kwargs):
-        requester.access_token = oauth_token.access_token()
         try:
-            return request(*args, **kwargs)
-        except (InvalidAccessToken, Unauthorized):
-            requester.access_token = oauth_token.refresh()
-            return request(*args, **kwargs)
+            requester.access_token = oauth_token.access_token()
+            try:
+                return request(*args, **kwargs)
+            except (InvalidAccessToken, Unauthorized):
+                requester.access_token = oauth_token.refresh()
+                return request(*args, **kwargs)
+        except OAuthTokenError as error:
+            # Per-item handlers catch Exception and never check fatality, so a dead token must stop the run here.
+            print(f"FATAL: {error}")
+            sys.exit(1)
 
     requester.request = request_with_refresh
 
@@ -325,7 +335,7 @@ def _authenticate(creds, candidates, api_url, user_id, verbose):
 
         try:
             user = canvas.get_current_user()
-        except (InvalidAccessToken, Unauthorized) as error:
+        except (InvalidAccessToken, Unauthorized, OAuthTokenError) as error:
             failures.append(f"{mode}: {error}")
             continue
         except Exception as error:
