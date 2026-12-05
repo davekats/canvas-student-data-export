@@ -269,6 +269,90 @@ class CanvasOAuthToken:
             )
         return self._access_token
 
+
+def _install_token_refresh(canvas, oauth_token):
+    """Keep every canvasapi request on a live OAuth access token.
+
+    canvasapi exposes no public requester accessor, so this wraps Requester.request
+    through the mangled Canvas attribute. A 401 can mean an expired token or a
+    genuine permission error; one forced renewal tells them apart, because a real
+    permission error simply repeats on the retry.
+    """
+    requester = canvas._Canvas__requester
+    request = requester.request
+
+    def request_with_refresh(*args, **kwargs):
+        requester.access_token = oauth_token.access_token()
+        try:
+            return request(*args, **kwargs)
+        except (InvalidAccessToken, Unauthorized):
+            requester.access_token = oauth_token.refresh()
+            return request(*args, **kwargs)
+
+    requester.request = request_with_refresh
+
+
+def _authenticate(creds, candidates, api_url, user_id, verbose):
+    """Return a Canvas client authenticated by the first method Canvas accepts.
+
+    A complete block can still hold a stale or revoked credential, so every
+    candidate is actually exercised. Only a 401-class rejection advances the
+    chain; anything else keeps the existing error handling.
+    """
+    failures = []
+    for mode in candidates:
+        oauth_token = None
+        try:
+            if mode == "token":
+                # Trim whitespace: a padded key is a common cause of a rejection.
+                access_token = creds["API_KEY"].strip()
+            else:
+                print("  Requesting a Canvas OAuth access token")
+                oauth_token = CanvasOAuthToken(
+                    api_url,
+                    creds["OAUTH_CLIENT_ID"].strip(),
+                    creds["OAUTH_CLIENT_SECRET"].strip(),
+                    creds["OAUTH_REFRESH_TOKEN"].strip(),
+                )
+                access_token = oauth_token.refresh()
+        except OAuthTokenError as error:
+            failures.append(f"{mode}: {error}")
+            continue
+
+        canvas = Canvas(api_url, access_token)
+        if oauth_token is not None:
+            _install_token_refresh(canvas, oauth_token)
+
+        try:
+            user = canvas.get_current_user()
+        except (InvalidAccessToken, Unauthorized) as error:
+            failures.append(f"{mode}: {error}")
+            continue
+        except Exception as error:
+            error_type, message = CanvasErrorHandler.handle_canvas_exception(
+                error, "Canvas authentication"
+            )
+            if CanvasErrorHandler.is_fatal_error(error_type):
+                print(f"FATAL: {message}")
+                sys.exit(1)
+            CanvasErrorHandler.log_error(error_type, message, verbose=verbose)
+            user = None
+
+        if user is not None:
+            print(f"Successfully authenticated as: {user.name} (ID: {user.id})")
+            if user.id != user_id:
+                print(
+                    f"Warning: Authenticated user ID ({user.id}) does not match "
+                    f"configured USER_ID ({user_id})"
+                )
+        return canvas
+
+    print("Error: Canvas rejected every configured authentication method.")
+    for failure in failures:
+        print(f"  {failure}")
+    sys.exit(1)
+
+
 # Placeholder globals – will be overwritten in __main__ once we have parsed CLI args.
 API_URL = ""
 API_KEY = ""
@@ -1378,9 +1462,7 @@ if __name__ == "__main__":
 
     # Populate globals expected throughout the script
     API_URL = creds["API_URL"].strip().rstrip('/')
-    API_KEY = creds["API_KEY"].strip()  # Remove leading/trailing whitespace which is a common issue
     USER_ID = creds["USER_ID"]
-    # Use .get() to safely access optional/conditionally required keys
     COOKIES_PATH = creds.get("COOKIES_PATH", "")
     COURSES_TO_SKIP = creds.get("COURSES_TO_SKIP", [])
 
@@ -1400,26 +1482,8 @@ if __name__ == "__main__":
     DL_LOCATION = args.output
 
     print("\nConnecting to Canvas…\n")
+    canvas = _authenticate(creds, candidates, API_URL, USER_ID, args.verbose)
 
-    # Initialize a new Canvas object
-    canvas = Canvas(API_URL, API_KEY)
-    
-    # Test the connection and API key
-    try:
-        user = canvas.get_current_user()
-        print(f"Successfully authenticated as: {user.name} (ID: {user.id})")
-        if user.id != USER_ID:
-            print(f"Warning: Authenticated user ID ({user.id}) does not match configured USER_ID ({USER_ID})")
-    except Exception as e:
-        error_type, message = CanvasErrorHandler.handle_canvas_exception(
-            e, "Canvas authentication"
-        )
-        if CanvasErrorHandler.is_fatal_error(error_type):
-            print(f"FATAL: {message}")
-            sys.exit(1)
-        else:
-            CanvasErrorHandler.log_error(error_type, message, verbose=args.verbose)
- 
     print(f"Creating output directory: {DL_LOCATION}\n")
     os.makedirs(DL_LOCATION, exist_ok=True)
  
