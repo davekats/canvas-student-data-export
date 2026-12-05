@@ -190,10 +190,12 @@ class OAuthTokenError(Exception):
 class CanvasOAuthToken:
     """Exchange a provisioned refresh token for Canvas access tokens.
 
-    Developer keys created after October 2015 mint one-hour access tokens, so a
-    long export renews on the way. The refresh token itself is stable for
-    confidential clients; if Canvas returns a new one it is adopted for this run
-    and announced, because it is never written back to the credentials file.
+    Developer keys usually mint access tokens that expire after one hour, so a
+    long export renews on the way. Canvas reports that lifetime as `expires_in`;
+    without it the token is renewed on the first 401. The refresh token itself is
+    stable for confidential clients; if Canvas returns a new one it is adopted for
+    this run and announced, because it is never written back to the credentials
+    file.
     """
 
     REFRESH_MARGIN_SECONDS = 300.0
@@ -207,7 +209,7 @@ class CanvasOAuthToken:
         self._access_token = ""
         self._refresh_at = None
 
-    def access_token(self):
+    def access_token(self) -> str:
         """Return a usable access token, exchanging or renewing it first when needed."""
         if not self._access_token or (
             self._refresh_at is not None and time.monotonic() >= self._refresh_at
@@ -215,7 +217,7 @@ class CanvasOAuthToken:
             self.refresh()
         return self._access_token
 
-    def refresh(self):
+    def refresh(self) -> str:
         """Exchange the refresh token for a new access token and return it."""
         try:
             response = requests.post(
@@ -240,6 +242,12 @@ class CanvasOAuthToken:
                 "The Canvas OAuth token endpoint returned HTTP "
                 f"{response.status_code} with a non-JSON body."
             ) from error
+
+        if not isinstance(payload, dict):
+            raise OAuthTokenError(
+                "The Canvas OAuth token endpoint returned HTTP "
+                f"{response.status_code} with a JSON body that is not an object."
+            )
 
         if not response.ok or payload.get("error"):
             description = (
