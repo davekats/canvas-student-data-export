@@ -385,8 +385,10 @@ def _authenticate(
     sys.exit(1)
 
 
-# Accepted credentials.yaml keys, listed so the file's shape stays visible in the
-# code. __main__ reads the values from the file, not these defaults.
+# Defaults for the script-wide globals. The __main__ block replaces API_URL,
+# USER_ID, and COOKIES_PATH with the credentials.yaml values before any export
+# work. API_KEY and the OAUTH_* names stay as a hint of the file's shape; the
+# authentication chain reads them from the credentials mapping.
 API_URL = ""
 API_KEY = ""
 OAUTH_CLIENT_ID = ""
