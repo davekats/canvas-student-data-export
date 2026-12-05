@@ -122,12 +122,58 @@ Errors Encountered: {self.error_count}
 extraction_stats = ExtractionStats()
 
 def _load_credentials(path: str) -> dict:
-    """Return a dict with API_URL, API_KEY, USER_ID, COOKIES_PATH or empty dict if file missing."""
+    """Return a dict with API_URL, API_KEY, USER_ID, COOKIES_PATH or empty dict if file missing.
+
+    The file may carry the OAuth alternative (OAUTH_CLIENT_ID, OAUTH_CLIENT_SECRET,
+    OAUTH_REFRESH_TOKEN) instead of API_KEY; _auth_candidates picks the mode.
+    """
     try:
         with open(path, "r", encoding="utf-8") as f:
             return yaml.full_load(f) or {}
     except FileNotFoundError:
         return {}
+
+
+AUTH_METHODS = (
+    ("token", ("API_KEY",)),
+    ("oauth", ("OAUTH_CLIENT_ID", "OAUTH_CLIENT_SECRET", "OAUTH_REFRESH_TOKEN")),
+)
+OAUTH_TOKEN_PATH = "/login/oauth2/token"
+
+
+class CredentialsError(Exception):
+    """Raised when the credentials file cannot produce a usable authentication method."""
+
+
+def _auth_candidates(creds: dict, singlefile_enabled: bool, config_path: str) -> list[str]:
+    """Return the authentication methods this file can attempt, in order.
+
+    A method is a candidate only when every field it needs is present and
+    non-empty. Presence still does not prove the credential works, which is why
+    the caller authenticates through the chain and falls through on a rejection.
+    """
+    missing = [name for name in ("API_URL", "USER_ID") if not creds.get(name)]
+    if singlefile_enabled and not creds.get("COOKIES_PATH"):
+        missing.append("COOKIES_PATH")
+    if missing:
+        raise CredentialsError(
+            f"{config_path} is missing required field(s): {', '.join(missing)}."
+        )
+
+    candidates = []
+    failures = []
+    for mode, fields in AUTH_METHODS:
+        gaps = [name for name in fields if not creds.get(name)]
+        if not gaps:
+            candidates.append(mode)
+        else:
+            failures.append(f"{mode} mode lacks {', '.join(gaps)}")
+
+    if not candidates:
+        raise CredentialsError(
+            f"{config_path} has no usable authentication method: {'; '.join(failures)}."
+        )
+    return candidates
 
 # Placeholder globals – will be overwritten in __main__ once we have parsed CLI args.
 API_URL = ""
@@ -1223,27 +1269,17 @@ if __name__ == "__main__":
 
     # Load credentials from YAML
     creds = _load_credentials(args.config)
-    
-    # Validate credentials
-    required = ["API_URL", "API_KEY", "USER_ID"]
-    missing = [k for k in required if not creds.get(k)]
 
-    # COOKIES_PATH is required if singlefile is active, but it can be missing.
     if args.singlefile:
         print("Note: --singlefile is enabled. Please ensure your browser cookies")
         print("      are fresh by logging into Canvas and then re-exporting")
         print("      them using the chrome extension right before running this script.\n")
         input("Press Enter to continue...")
-        if "COOKIES_PATH" not in creds or not creds["COOKIES_PATH"]:
-            missing.append("COOKIES_PATH")
 
-    if missing:
-        print(f"Error: {args.config} is missing required field(s): {', '.join(missing)}.")
-        print("Please create the YAML file with the following structure:\n"
-              "API_URL: https://<your>.instructure.com\n"
-              "API_KEY: <your key>\n"
-              "USER_ID: 123456\n"
-              "COOKIES_PATH: path/to/cookies.txt\n")
+    try:
+        candidates = _auth_candidates(creds, args.singlefile, args.config)
+    except CredentialsError as error:
+        print(f"Error: {error}")
         sys.exit(1)
 
     # Populate globals expected throughout the script
