@@ -385,9 +385,13 @@ def _authenticate(
     sys.exit(1)
 
 
-# Placeholder globals – will be overwritten in __main__ once we have parsed CLI args.
+# Accepted credentials.yaml keys, listed so the file's shape stays visible in the
+# code. __main__ reads the values from the file, not these defaults.
 API_URL = ""
 API_KEY = ""
+OAUTH_CLIENT_ID = ""
+OAUTH_CLIENT_SECRET = ""
+OAUTH_REFRESH_TOKEN = ""
 USER_ID = 0
 COOKIES_PATH = ""
 
