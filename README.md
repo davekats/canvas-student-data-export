@@ -116,7 +116,7 @@ COOKIES_PATH: ./cookies.txt
 
 ### OAuth credentials
 
-Canvas issues OAuth access tokens that expire after one hour. Authentication is a fallback chain: the exporter tries `API_KEY` first, then the OAuth block. A method counts only when every field it needs is filled in. A credential Canvas rejects at startup falls through to the next one, so a stale token does not block the other method. In OAuth mode the exporter exchanges `OAUTH_REFRESH_TOKEN` at `<API_URL>/login/oauth2/token` for an access token at startup. It renews that token before expiry when Canvas reports a lifetime, and retries once after a 401.
+Canvas access tokens usually expire after one hour. Authentication is a fallback chain: the exporter tries `API_KEY` first, then the OAuth block. A method counts only when every field it needs is filled in. A credential Canvas rejects at startup falls through to the next one, so a stale token does not block the other method. In OAuth mode the exporter exchanges `OAUTH_REFRESH_TOKEN` at `<API_URL>/login/oauth2/token` for an access token at startup. It renews that token before expiry when Canvas reports a lifetime, and retries once after a 401.
 
 Obtaining the refresh token is a one-time step outside this tool. Create a developer key in Canvas, open `<API_URL>/login/oauth2/auth?client_id=<client id>&response_type=code&redirect_uri=urn:ietf:wg:oauth:2.0:oob`, then exchange the returned code:
 
