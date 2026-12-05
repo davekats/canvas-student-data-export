@@ -81,8 +81,13 @@ Create the `credentials.yaml` file with the following content:
 ```yaml
 # The URL of your Canvas instance (e.g., https://your-school.instructure.com)
 API_URL: https://example.instructure.com
-# Your Canvas API token
+# --- Authentication: use either API_KEY, or the three OAuth fields below ---
+# Your Canvas API token, tried first. Leave it out to use the OAuth fields.
 API_KEY: <Your Canvas API token>
+# OAuth alternative: a developer key plus a refresh token issued for it.
+# OAUTH_CLIENT_ID: <your client id>
+# OAUTH_CLIENT_SECRET: <your client secret>
+# OAUTH_REFRESH_TOKEN: <your refresh token>
 # Your Canvas User ID
 USER_ID: 123456
 # Path to your browser cookies file (Netscape format).
@@ -108,6 +113,23 @@ COOKIES_PATH: ./cookies.txt
 -   **`CHROME_PATH`** (Optional): The script attempts to auto-detect Chrome/Chromium on Windows, macOS, and Linux. If it fails, you can specify the path here.
 -   **`SINGLEFILE_TIMEOUT`** (Optional): Maximum time in seconds to wait for SingleFile to capture a single HTML page. Default is `60` seconds. If you have a slow connection or a busy computer and see "Capture timeout" errors, increase this value.
 -   **`COURSES_TO_SKIP`** (Optional): A list of course IDs to exclude from the export. To find a course ID, go to the course's homepage and look at the URL for the number that follows `/courses/`.
+
+### OAuth credentials
+
+Canvas issues OAuth access tokens that expire after one hour. Authentication is a fallback chain: the exporter tries `API_KEY` first, then the OAuth block. A method counts only when every field it needs is filled in. A credential Canvas rejects at startup falls through to the next one, so a stale token does not block the other method. In OAuth mode the exporter exchanges `OAUTH_REFRESH_TOKEN` at `<API_URL>/login/oauth2/token` for an access token at startup. It renews that token before expiry when Canvas reports a lifetime, and retries once after a 401.
+
+Obtaining the refresh token is a one-time step outside this tool. Create a developer key in Canvas, open `<API_URL>/login/oauth2/auth?client_id=<client id>&response_type=code&redirect_uri=urn:ietf:wg:oauth:2.0:oob`, then exchange the returned code:
+
+```bash
+curl -sS -X POST "<API_URL>/login/oauth2/token" \
+  -d grant_type=authorization_code \
+  -d client_id=<client id> \
+  -d client_secret=<client secret> \
+  -d redirect_uri=urn:ietf:wg:oauth:2.0:oob \
+  -d code=<code>
+```
+
+Store the `refresh_token` from the response. The `access_token` in that response is short-lived and is not needed by the exporter. If Canvas ever rotates the refresh token, the exporter prints a note; update `OAUTH_REFRESH_TOKEN` afterwards.
 
 ## Running the Exporter
 
