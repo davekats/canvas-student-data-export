@@ -135,10 +135,11 @@ def _load_credentials(path: str) -> dict:
     """
     try:
         with open(path, "r", encoding="utf-8") as f:
-            creds = yaml.full_load(f) or {}
+            document = yaml.full_load(f)
     except FileNotFoundError:
         return {}
 
+    creds = {} if document is None else document
     if not isinstance(creds, dict):
         raise CredentialsError(
             f"{path} must hold a mapping of credential names to values, got "
@@ -166,7 +167,7 @@ STRING_CREDENTIALS = (
 
 
 class CredentialsError(Exception):
-    """Raised when the file lacks a required field or a complete method."""
+    """Raised when the file is malformed, incomplete, or mistyped."""
 
 
 def _require_types(path: str, creds: dict) -> None:
