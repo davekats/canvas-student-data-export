@@ -131,7 +131,8 @@ extraction_stats = ExtractionStats()
 def _load_credentials(path: str) -> dict:
     """Return the parsed credentials mapping, or an empty dict when the file is missing.
 
-    Values are type-checked before use; `_auth_candidates` needs one complete method.
+    Values are type-checked and the document must be a mapping; `_auth_candidates`
+    needs one complete method.
     """
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -167,15 +168,15 @@ STRING_CREDENTIALS = (
 
 
 class CredentialsError(Exception):
-    """Raised when the file is malformed, incomplete, or mistyped."""
+    """Raised when the credentials file cannot supply a usable configuration."""
 
 
 def _require_types(path: str, creds: dict) -> None:
     """Reject credential values whose YAML type the exporter cannot use.
 
-    YAML reads an unquoted number as an int, so a numeric client id or token would
-    reach string code as a number. `USER_ID` is the opposite case: Canvas takes it
-    as an int.
+    An absent key is skipped. YAML reads an unquoted number as an int, so a numeric
+    client id or token would reach string code as a number. `USER_ID` is the opposite
+    case, since Canvas takes it as an int.
     """
     for name in STRING_CREDENTIALS:
         value = creds.get(name)
