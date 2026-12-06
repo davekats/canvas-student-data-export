@@ -131,14 +131,21 @@ extraction_stats = ExtractionStats()
 def _load_credentials(path: str) -> dict:
     """Return the parsed credentials mapping, or an empty dict when the file is missing.
 
-    `API_KEY` and the three `OAUTH_*` fields are individually optional;
-    `_auth_candidates` needs one complete method.
+    Values are type-checked before use; `_auth_candidates` needs one complete method.
     """
     try:
         with open(path, "r", encoding="utf-8") as f:
-            return yaml.full_load(f) or {}
+            creds = yaml.full_load(f) or {}
     except FileNotFoundError:
         return {}
+
+    if not isinstance(creds, dict):
+        raise CredentialsError(
+            f"{path} must hold a mapping of credential names to values, got "
+            f"{type(creds).__name__}."
+        )
+    _require_types(path, creds)
+    return creds
 
 
 AUTH_METHODS = (
@@ -147,9 +154,39 @@ AUTH_METHODS = (
 )
 OAUTH_TOKEN_PATH = "/login/oauth2/token"
 
+STRING_CREDENTIALS = (
+    "API_URL",
+    "API_KEY",
+    "COOKIES_PATH",
+    "CHROME_PATH",
+    "OAUTH_CLIENT_ID",
+    "OAUTH_CLIENT_SECRET",
+    "OAUTH_REFRESH_TOKEN",
+)
+
 
 class CredentialsError(Exception):
     """Raised when the file lacks a required field or a complete method."""
+
+
+def _require_types(path: str, creds: dict) -> None:
+    """Reject credential values whose YAML type the exporter cannot use.
+
+    YAML reads an unquoted number as an int, so a numeric client id or token would
+    reach string code as a number. `USER_ID` is the opposite case: Canvas takes it
+    as an int.
+    """
+    for name in STRING_CREDENTIALS:
+        value = creds.get(name)
+        if value is not None and not isinstance(value, str):
+            raise CredentialsError(
+                f"{path}: {name} must be a quoted string, got {type(value).__name__}."
+            )
+    user_id = creds.get("USER_ID")
+    if user_id is not None and (isinstance(user_id, bool) or not isinstance(user_id, int)):
+        raise CredentialsError(
+            f"{path}: USER_ID must be an int, got {type(user_id).__name__}."
+        )
 
 
 def _auth_candidates(creds: dict, singlefile_enabled: bool, config_path: str) -> List[str]:
@@ -1476,16 +1513,15 @@ if __name__ == "__main__":
 
     args = parser.parse_args()
 
-    # Load credentials from YAML
-    creds = _load_credentials(args.config)
-
     if args.singlefile:
         print("Note: --singlefile is enabled. Please ensure your browser cookies")
         print("      are fresh by logging into Canvas and then re-exporting")
         print("      them using the chrome extension right before running this script.\n")
         input("Press Enter to continue...")
 
+    # Load and validate credentials from YAML
     try:
+        creds = _load_credentials(args.config)
         candidates = _auth_candidates(creds, args.singlefile, args.config)
     except CredentialsError as error:
         print(f"Error: {error}")
