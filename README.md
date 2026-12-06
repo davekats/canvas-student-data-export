@@ -74,40 +74,22 @@ Example output structure:
 
 ## Configuration
 
-To use the tool, you must create a `credentials.yaml` file in the project root. You can also specify a different path using the `-c` or `--config` command-line option.
+Copy the example credentials file and fill it in:
 
-Create the `credentials.yaml` file with the following content:
-
-```yaml
-# The URL of your Canvas instance (e.g., https://your-school.instructure.com)
-API_URL: https://example.instructure.com
-# Your Canvas API token
-API_KEY: <Your Canvas API token>
-# Your Canvas User ID
-USER_ID: 123456
-# Path to your browser cookies file (Netscape format).
-# This is only required when using the --singlefile flag.
-COOKIES_PATH: ./cookies.txt
-# (Optional) Path to your Chrome/Chromium executable if SingleFile cannot find it.
-# CHROME_PATH: C:\Program Files\Google\Chrome\Application\chrome.exe
-# (Optional) Timeout in seconds for SingleFile to capture a page. Default: 60
-# Increase this if you see "Capture timeout" errors during HTML snapshots.
-# SINGLEFILE_TIMEOUT: 180
-# (Optional) A list of course IDs to skip when exporting data.
-# COURSES_TO_SKIP:
-#   - 12345
-#   - 67890
-# (Optional) Only export courses where you are enrolled as a student.
-# Defaults to false. Use an unquoted YAML boolean.
-# STUDENT_ENROLLMENTS_ONLY: true
+```bash
+cp credentials.yml.example credentials.yml
 ```
+
+The tool reads `credentials.yml` from the project root by default (an existing `credentials.yaml` is still read if there is no `credentials.yml`). You can also specify a different path using the `-c` or `--config` command-line option.
+
+You need `API_URL` and at least one way to authenticate: an `API_KEY`, or your browser cookies via `COOKIES_PATH`. If both are set, `API_KEY` is used for API requests and the cookies only for HTML snapshots.
 
 ### Finding Your Credentials
 
 -   **`API_URL`**: Your institution's Canvas URL.
--   **`API_KEY`**: In Canvas, go to `Account` > `Settings`, scroll down to `Approved Integrations`, and click `+ New Access Token`.
--   **`USER_ID`**: After logging into Canvas, visit `https://<your-canvas-url>/api/v1/users/self`. Your browser will show a JSON response; find the `id` field.
--   **`COOKIES_PATH`**: Required **only if** you use the `--singlefile` flag. Browser cookies are needed to download complete HTML pages as if you were logged in. The script will now detect if your cookies are expired or invalid and will stop downloading HTML pages to prevent errors. For best results, log into Canvas and then export your cookies right before running the script. Use a browser extension like "Get cookies.txt Clean" for Chrome to export them in Netscape format.
+-   **`API_KEY`**: In Canvas, go to `Account` > `Settings`, scroll down to `Approved Integrations`, and click `+ New Access Token`. Some schools disable this for students; use `COOKIES_PATH` instead.
+-   **`COOKIES_PATH`**: Your Canvas browser session cookies in Netscape format. Used to authenticate API requests and file downloads when no `API_KEY` is set, and always required for the `--singlefile` flag. Log into Canvas, then export your cookies with a browser extension like "Get cookies.txt Clean" for Chrome right before running the script. Session cookies expire; if the script reports that Canvas rejected the credentials, re-export them.
+-   **`USER_ID`** (Optional): After logging into Canvas, visit `https://<your-canvas-url>/api/v1/users/self`. Your browser will show a JSON response; find the `id` field. If set, the script warns when your credentials authenticate a different user.
 -   **`CHROME_PATH`** (Optional): The script attempts to auto-detect Chrome/Chromium on Windows, macOS, and Linux. If it fails, you can specify the path here.
 -   **`SINGLEFILE_TIMEOUT`** (Optional): Maximum time in seconds to wait for SingleFile to capture a single HTML page. Default is `60` seconds. If you have a slow connection or a busy computer and see "Capture timeout" errors, increase this value.
 -   **`COURSES_TO_SKIP`** (Optional): A list of course IDs to exclude from the export. To find a course ID, go to the course's homepage and look at the URL for the number that follows `/courses/`.
@@ -115,7 +97,7 @@ COOKIES_PATH: ./cookies.txt
 
 ## Running the Exporter
 
-Once your `credentials.yaml` is set up, run the script:
+Once your `credentials.yml` is set up, run the script:
 
 ```bash
 python export.py [options]
@@ -125,8 +107,9 @@ python export.py [options]
 
 | Flag                    | Description                                   | Default            |
 | ----------------------- | --------------------------------------------- | ------------------ |
-| `-c`, `--config <path>` | Path to your YAML credentials file.           | `credentials.yaml` |
+| `-c`, `--config <path>` | Path to your YAML credentials file.           | `credentials.yml`  |
 | `-o`, `--output <path>` | Directory to store exported data.             | `./output`         |
+| `-j`, `--concurrency <n>` | Maximum number of concurrent Canvas requests. | `8`              |
 | `--singlefile`          | Enable HTML snapshot capture with SingleFile. | Disabled           |
 | `-v`, `--verbose`       | Enable verbose output for debugging.          | Disabled           |
 | `--version`             | Show the version of the tool and exit.        | N/A                |
@@ -134,7 +117,7 @@ python export.py [options]
 **Example:**
 
 ```bash
-# Run with default settings (uses ./credentials.yaml, outputs to ./output)
+# Run with default settings (uses ./credentials.yml, outputs to ./output)
 python export.py
 
 # Run with a custom output directory and enable HTML snapshots
