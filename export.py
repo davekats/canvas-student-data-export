@@ -131,8 +131,8 @@ extraction_stats = ExtractionStats()
 def _load_credentials(path: str) -> dict:
     """Return the parsed credentials mapping, or an empty dict when the file is missing.
 
-    `API_KEY` and the three `OAUTH_*` fields are optional; `_auth_candidates`
-    reports which methods they complete.
+    `API_KEY` and the three `OAUTH_*` fields are individually optional;
+    `_auth_candidates` needs one complete method.
     """
     try:
         with open(path, "r", encoding="utf-8") as f:
