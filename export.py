@@ -64,7 +64,9 @@ class CanvasClient:
     assignments, or files are being processed concurrently.
     """
 
-    RATE_LIMIT_RETRIES = 5
+    MAX_RETRIES = 5
+    # Rate limits (429, and 403 "Rate Limit Exceeded" below) and temporary server problems
+    RETRY_STATUSES = {429, 502, 503, 504}
 
     def __init__(self, base_url, max_concurrency, api_key="", cookies_path=""):
         headers = {"Accept": "application/json"}
@@ -75,6 +77,11 @@ class CanvasClient:
             cookies = http.cookiejar.MozillaCookieJar(cookies_path)
             # Exported session cookies have expiry 0; keep them anyway.
             cookies.load(ignore_discard=True, ignore_expires=True)
+            # The cookie jar treats expiry 0 as already expired and would never send
+            # these cookies. Mark them as session cookies (no expiry) instead.
+            for cookie in cookies:
+                if cookie.expires == 0:
+                    cookie.expires = None
         self._http = httpx.AsyncClient(
             base_url=base_url + "/api/v1/",
             cookies=cookies,
@@ -91,9 +98,9 @@ class CanvasClient:
     async def __aexit__(self, *exc_info):
         await self._http.aclose()
 
-    @staticmethod
-    def _isRateLimited(response):
-        return response.status_code == 429 or (
+    @classmethod
+    def _shouldRetry(cls, response):
+        return response.status_code in cls.RETRY_STATUSES or (
             response.status_code == 403 and "Rate Limit Exceeded" in response.text)
 
     @staticmethod
@@ -128,24 +135,41 @@ class CanvasClient:
         os.replace(temp_path, path)
 
     async def _request(self, url, params=None, save_to=None):
-        for attempt in range(self.RATE_LIMIT_RETRIES + 1):
-            async with self._semaphore:
-                async with self._http.stream("GET", url, params=params) as response:
-                    if response.is_success and save_to is not None:
-                        await self._save(response, save_to)
-                        return response
-                    await response.aread()
-            if not (self._isRateLimited(response) and attempt < self.RATE_LIMIT_RETRIES):
-                break
+        for attempt in range(self.MAX_RETRIES + 1):
+            last_attempt = attempt == self.MAX_RETRIES
+            try:
+                async with self._semaphore:
+                    async with self._http.stream("GET", url, params=params) as response:
+                        if response.is_success and save_to is not None:
+                            await self._save(response, save_to)
+                            return response
+                        await response.aread()
+            except httpx.TransportError:
+                # Dropped connections and timeouts are usually temporary.
+                if last_attempt:
+                    raise
+            else:
+                if last_attempt or not self._shouldRetry(response):
+                    break
             # Back off outside the semaphore so other requests keep flowing.
             await asyncio.sleep(min(2 ** attempt, 30) + random.random())
         self._raiseForStatus(response)
         return response
 
+    @staticmethod
+    def _json(response):
+        # Canvas prefixes JSON with "while(1);" for cookie-authenticated requests unless
+        # the request asks for application/json (which this client always does). Strip
+        # it anyway in case a server or proxy ignores the Accept header.
+        text = response.text
+        if text.startswith("while(1);"):
+            text = text[len("while(1);"):]
+        return json.loads(text)
+
     async def get(self, path, factory=_canvasObject, **params):
         """GET a single API object."""
         response = await self._request(path, params)
-        return factory(response.json())
+        return factory(self._json(response))
 
     async def getAll(self, path, factory=_canvasObject, **params):
         """GET every page of a paginated API list, following the Link: rel="next" headers."""
@@ -153,7 +177,7 @@ class CanvasClient:
         url, params = path, {"per_page": 100, **params}
         while url:
             response = await self._request(url, params)
-            items.extend(factory(item) for item in response.json())
+            items.extend(factory(item) for item in self._json(response))
             url, params = response.links.get("next", {}).get("url"), None
         return items
 
@@ -198,7 +222,7 @@ class CanvasErrorHandler:
         
         elif isinstance(e, Unauthorized):
             # Check if this is a known student limitation
-            if "submissions" in operation_description.lower():
+            if "submission" in operation_description.lower():
                 return "student_limitation", f"Not authorized to download every student's assignment submission. This is normal for student accounts."
             elif "file" in operation_description.lower():
                 return "student_limitation", f"Not authorized to download some course files. This is normal for student accounts."
@@ -798,7 +822,8 @@ async def getPageView(course, url):
     page_view = pageView()
 
     # ID
-    page_view.id = page.id if hasattr(page, "id") else 0
+    # Canvas calls a page's ID "page_id"
+    page_view.id = getattr(page, "page_id", getattr(page, "id", 0))
 
     # Title
     page_view.title = str(page.title) if hasattr(page, "title") else ""
@@ -1118,7 +1143,9 @@ async def getCourseView(course):
     course_view.course_id = course.id if hasattr(course, "id") else 0
 
     # Course term
-    course_view.term = makeValidFilename(course.term.name if hasattr(course, "term") and hasattr(course.term, "name") else "")
+    # include[]=term returns the term as a JSON object, e.g. {"id": 1, "name": "Fall 2025"}
+    term = getattr(course, "term", None)
+    course_view.term = makeValidFilename((term.get("name") or "") if isinstance(term, dict) else "")
 
     # Course code
     course_view.course_code = makeValidFilename(course.course_code if hasattr(course, "course_code") else "")
