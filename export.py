@@ -191,7 +191,7 @@ class CanvasOAuthToken:
 
     Access tokens usually last an hour, and Canvas reports the lifetime as
     `expires_in`; without it the first 401 forces a renewal. Refresh tokens are
-    reusable. A rotated one is adopted for the run and reported, never written back.
+    reusable. A rotated one is adopted for the run; it is reported and never written back.
     """
 
     REFRESH_MARGIN_SECONDS = 300.0
