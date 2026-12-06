@@ -154,7 +154,6 @@ AUTH_METHODS = (
     ("token", ("API_KEY",)),
     ("oauth", ("OAUTH_CLIENT_ID", "OAUTH_CLIENT_SECRET", "OAUTH_REFRESH_TOKEN")),
 )
-OAUTH_TOKEN_PATH = "/login/oauth2/token"
 
 STRING_CREDENTIALS = (
     "API_URL",
@@ -165,6 +164,8 @@ STRING_CREDENTIALS = (
     "OAUTH_CLIENT_SECRET",
     "OAUTH_REFRESH_TOKEN",
 )
+
+OAUTH_TOKEN_PATH = "/login/oauth2/token"
 
 
 class CredentialsError(Exception):
