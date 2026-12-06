@@ -131,6 +131,8 @@ curl -sS -X POST "<API_URL>/login/oauth2/token" \
 
 Store the `refresh_token`; the `access_token` is short-lived and unused by the exporter. Refresh tokens are reusable. If Canvas rotates one, the exporter prints a note: update `OAUTH_REFRESH_TOKEN`.
 
+Quote the three OAuth values. YAML reads an unquoted number as an int, and the exporter rejects a credential of the wrong type. `USER_ID` stays unquoted, since it must be an int.
+
 ## Running the Exporter
 
 Once your `credentials.yaml` is set up, run the script:
