@@ -47,8 +47,8 @@ class CanvasErrorHandler:
             return "not_found", f"Resource not found for {operation_description}. It may have been deleted or moved."
         
         elif isinstance(e, OAuthTokenError):
-            # A dead refresh token is an authentication failure wherever it surfaces;
-            # without this branch the per-item handlers would treat it as unknown_error.
+            # Without this branch, a dead refresh token reports as unknown_error, not
+            # authentication.
             return "authentication", str(e)
 
         elif isinstance(e, CanvasException):
@@ -129,10 +129,10 @@ Errors Encountered: {self.error_count}
 extraction_stats = ExtractionStats()
 
 def _load_credentials(path: str) -> dict:
-    """Return a dict with API_URL, API_KEY, USER_ID, COOKIES_PATH or empty dict if file missing.
+    """Return the parsed credentials mapping, or an empty dict when the file is missing.
 
-    The file may carry the OAuth alternative (OAUTH_CLIENT_ID, OAUTH_CLIENT_SECRET,
-    OAUTH_REFRESH_TOKEN) instead of API_KEY; _auth_candidates picks the mode.
+    `API_KEY` and the three `OAUTH_*` fields are optional; `_auth_candidates`
+    reports which methods they complete.
     """
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -149,15 +149,14 @@ OAUTH_TOKEN_PATH = "/login/oauth2/token"
 
 
 class CredentialsError(Exception):
-    """Raised when the credentials file cannot produce a usable authentication method."""
+    """Raised when the file lacks a required field or a complete method."""
 
 
 def _auth_candidates(creds: dict, singlefile_enabled: bool, config_path: str) -> List[str]:
-    """Return the authentication methods this file can attempt, in order.
+    """Return the authentication methods these credentials can try, in order.
 
-    A method is a candidate only when every field it needs is present and
-    non-empty. Presence still does not prove the credential works, which is why
-    the caller authenticates through the chain and falls through on a rejection.
+    A method qualifies only when all its fields are present and non-empty. Presence
+    proves nothing, so the caller runs each one and falls through on a rejection.
     """
     missing = [name for name in ("API_URL", "USER_ID") if not creds.get(name)]
     if singlefile_enabled and not creds.get("COOKIES_PATH"):
@@ -184,18 +183,15 @@ def _auth_candidates(creds: dict, singlefile_enabled: bool, config_path: str) ->
 
 
 class OAuthTokenError(Exception):
-    """Raised when Canvas cannot exchange the refresh token for an access token."""
+    """Raised when the refresh-token exchange yields no access token."""
 
 
 class CanvasOAuthToken:
-    """Exchange a provisioned refresh token for Canvas access tokens.
+    """Hold a refresh token and mint access tokens from it.
 
-    Developer keys usually mint access tokens that expire after one hour, so a
-    long export renews on the way. Canvas reports that lifetime as `expires_in`;
-    without it the token is renewed on the first 401. The refresh token itself is
-    stable for confidential clients; if Canvas returns a new one it is adopted for
-    this run and announced, because it is never written back to the credentials
-    file.
+    Access tokens usually last an hour, and Canvas reports the lifetime as
+    `expires_in`; without it the first 401 forces a renewal. Refresh tokens are
+    reusable. A rotated one is adopted for the run and reported, never written back.
     """
 
     REFRESH_MARGIN_SECONDS = 300.0
@@ -267,7 +263,7 @@ class CanvasOAuthToken:
 
         expires_in = payload.get("expires_in")
         if isinstance(expires_in, (int, float)) and not isinstance(expires_in, bool) and expires_in > 0:
-            # Never renew so eagerly that a short-lived token is exchanged on every call.
+            # Keep a short-lived token from being exchanged on every call.
             self._refresh_at = time.monotonic() + expires_in - min(
                 self.REFRESH_MARGIN_SECONDS, expires_in / 2
             )
@@ -285,12 +281,11 @@ class CanvasOAuthToken:
 
 
 def _install_token_refresh(canvas: Canvas, oauth_token: CanvasOAuthToken) -> None:
-    """Keep every canvasapi request on a live OAuth access token.
+    """Keep canvasapi requests on a live OAuth access token.
 
-    canvasapi exposes no public requester accessor, so this wraps Requester.request
-    through the mangled Canvas attribute. A 401 can mean an expired token or a
-    genuine permission error; one forced renewal tells them apart, because a real
-    permission error simply repeats on the retry.
+    canvasapi has no public requester, so this wraps `Requester.request` through the
+    mangled `Canvas` attribute. A 401 may mean an expired token or a real permission
+    error; one forced renewal separates them, since a permission error repeats.
     """
     requester = getattr(canvas, "_Canvas__requester", None)
     if requester is None:
@@ -309,7 +304,7 @@ def _install_token_refresh(canvas: Canvas, oauth_token: CanvasOAuthToken) -> Non
                 requester.access_token = oauth_token.refresh()
                 return request(*args, **kwargs)
         except OAuthTokenError as error:
-            # Per-item handlers catch Exception and never check fatality, so a dead token must stop the run here.
+            # Per-item handlers catch Exception and never check fatality; stop here.
             print(f"FATAL: {error}")
             sys.exit(1)
 
@@ -325,16 +320,15 @@ def _authenticate(
 ) -> Canvas:
     """Return a Canvas client authenticated by the first method Canvas accepts.
 
-    A complete block can still hold a stale or revoked credential, so every
-    candidate is actually exercised. Only a 401-class rejection advances the
-    chain; anything else keeps the existing error handling.
+    A complete block can still hold a stale credential, so each candidate is tried.
+    A rejection moves to the next method; other errors keep the existing handling.
     """
     failures = []
     for mode in candidates:
         oauth_token = None
         try:
             if mode == "token":
-                # Trim whitespace: a padded key is a common cause of a rejection.
+                # Trim whitespace; a padded key fails authentication.
                 access_token = creds["API_KEY"].strip()
             elif mode == "oauth":
                 print("  Requesting a Canvas OAuth access token")
@@ -385,10 +379,9 @@ def _authenticate(
     sys.exit(1)
 
 
-# Defaults for the script-wide globals. The __main__ block replaces API_URL,
-# USER_ID, and COOKIES_PATH with the credentials.yaml values before any export
-# work. API_KEY and the OAUTH_* names stay as a hint of the file's shape; the
-# authentication chain reads them from the credentials mapping.
+# Defaults for the script-wide globals. The __main__ block fills API_URL, USER_ID,
+# and COOKIES_PATH from credentials.yaml. API_KEY and the OAUTH_* names are hints
+# only; the authentication chain reads them from the mapping.
 API_URL = ""
 API_KEY = ""
 OAUTH_CLIENT_ID = ""
