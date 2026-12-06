@@ -58,8 +58,8 @@ Example output structure:
 # Getting Started
 
 ## Dependencies
-- Python 3.8 or newer
-- Node.js 16 or newer (only needed for HTML snapshots)
+- Python 3.11 or newer
+- Node.js 24 or newer (only needed for HTML snapshots)
 
 1.  **Install Python dependencies:**
     ```bash
