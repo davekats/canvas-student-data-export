@@ -85,9 +85,9 @@ API_URL: https://example.instructure.com
 # Your Canvas API token, tried first. Leave it out to use the OAuth fields.
 API_KEY: <Your Canvas API token>
 # OAuth alternative: a developer key with its secret and a refresh token.
-# OAUTH_CLIENT_ID: <your client id>
-# OAUTH_CLIENT_SECRET: <your client secret>
-# OAUTH_REFRESH_TOKEN: <your refresh token>
+# OAUTH_CLIENT_ID: "<your client id>"
+# OAUTH_CLIENT_SECRET: "<your client secret>"
+# OAUTH_REFRESH_TOKEN: "<your refresh token>"
 # Your Canvas User ID
 USER_ID: 123456
 # Path to your browser cookies file (Netscape format).
@@ -116,7 +116,7 @@ COOKIES_PATH: ./cookies.txt
 
 ### OAuth credentials
 
-Canvas access tokens usually expire after an hour. The exporter tries `API_KEY` first, then the OAuth block. A method counts only when every field is filled in; a credential rejected at startup falls through to the next method. In OAuth mode the exporter trades `OAUTH_REFRESH_TOKEN` for an access token at `<API_URL>/login/oauth2/token`, renews it before expiry when Canvas reports a lifetime, and retries once after a 401.
+Canvas access tokens usually expire after an hour. The exporter tries `API_KEY` first, then the OAuth block. A method counts only when every field is filled in; a credential Canvas rejects at startup falls through to the next method. In OAuth mode the exporter trades `OAUTH_REFRESH_TOKEN` for an access token at `<API_URL>/login/oauth2/token`, renews it before expiry when Canvas reports a lifetime, and retries once after a 401.
 
 Obtaining the refresh token is a one-time step outside this tool. Get a developer key and its secret with another tool, then open `<API_URL>/login/oauth2/auth?client_id=<client id>&response_type=code&redirect_uri=urn:ietf:wg:oauth:2.0:oob` and exchange the code:
 
