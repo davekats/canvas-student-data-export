@@ -1,0 +1,17 @@
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B", "I", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+# Existing code that is being rewritten. Remove these once the rewrite lands.
+"export.py" = ["B018", "F541", "F841", "I001", "UP015", "UP031", "UP039"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = [
+    "singlefile: runs a real SingleFile capture (needs Node.js, npm install, and Chrome/Chromium)",
+]

@@ -147,3 +147,15 @@ After the export is complete, the tool will display a detailed summary of all th
 
 I would love to see this script's functionality expanded and improved! I welcome all pull requests 🙂  
 Thank you!
+
+## Development
+
+Install the development dependencies, then run the linter and tests:
+
+```bash
+pip install -r requirements-dev.txt
+ruff check .
+pytest
+```
+
+The SingleFile tests run a real capture of a local test page. They are skipped unless Node.js, `npm install`, and Chrome or Chromium are available.
