@@ -198,7 +198,7 @@ class CanvasErrorHandler:
         
         elif isinstance(e, Unauthorized):
             # Check if this is a known student limitation
-            if "submissions" in operation_description.lower():
+            if "submission" in operation_description.lower():
                 return "student_limitation", f"Not authorized to download every student's assignment submission. This is normal for student accounts."
             elif "file" in operation_description.lower():
                 return "student_limitation", f"Not authorized to download some course files. This is normal for student accounts."
@@ -798,7 +798,8 @@ async def getPageView(course, url):
     page_view = pageView()
 
     # ID
-    page_view.id = page.id if hasattr(page, "id") else 0
+    # Canvas calls a page's ID "page_id"
+    page_view.id = getattr(page, "page_id", getattr(page, "id", 0))
 
     # Title
     page_view.title = str(page.title) if hasattr(page, "title") else ""
@@ -1118,7 +1119,9 @@ async def getCourseView(course):
     course_view.course_id = course.id if hasattr(course, "id") else 0
 
     # Course term
-    course_view.term = makeValidFilename(course.term.name if hasattr(course, "term") and hasattr(course.term, "name") else "")
+    # include[]=term returns the term as a JSON object, e.g. {"id": 1, "name": "Fall 2025"}
+    term = getattr(course, "term", None)
+    course_view.term = makeValidFilename((term.get("name") or "") if isinstance(term, dict) else "")
 
     # Course code
     course_view.course_code = makeValidFilename(course.course_code if hasattr(course, "course_code") else "")
