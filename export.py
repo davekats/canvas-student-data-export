@@ -175,9 +175,9 @@ class CredentialsError(Exception):
 def _require_types(path: str, creds: dict) -> None:
     """Reject credential values whose YAML type the exporter cannot use.
 
-    An absent key is skipped. YAML reads an unquoted number as an int, so a numeric
-    client id or token would reach string code as a number. `USER_ID` is the opposite
-    case, since Canvas takes it as an int.
+    An absent or null key is skipped. YAML reads an unquoted number as an int, so a
+    numeric client id or token would reach string code as a number. `USER_ID` is the
+    opposite case, since Canvas takes it as an int.
     """
     for name in STRING_CREDENTIALS:
         value = creds.get(name)
