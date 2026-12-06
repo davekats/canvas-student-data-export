@@ -29,7 +29,7 @@ class CanvasErrorHandler:
         Returns (error_type, message)
         """
         if isinstance(e, InvalidAccessToken):
-            return "authentication", f"Invalid Canvas API token. Please check your credentials.yaml file."
+            return "authentication", "Invalid Canvas API token. Please check your credentials.yaml file."
         
         elif isinstance(e, Unauthorized):
             # Check if this is a known student limitation
