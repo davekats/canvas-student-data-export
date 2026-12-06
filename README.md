@@ -129,7 +129,7 @@ curl -sS -X POST "<API_URL>/login/oauth2/token" \
   -d code=<code>
 ```
 
-Store the `refresh_token`; the `access_token` is short-lived and unused. Refresh tokens are reusable. If Canvas rotates one, the exporter prints a note: update `OAUTH_REFRESH_TOKEN`.
+Store the `refresh_token`; the `access_token` is short-lived and unused by the exporter. Refresh tokens are reusable. If Canvas rotates one, the exporter prints a note: update `OAUTH_REFRESH_TOKEN`.
 
 ## Running the Exporter
 
