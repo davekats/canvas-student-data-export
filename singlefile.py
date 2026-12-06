@@ -1,8 +1,8 @@
-from subprocess import CalledProcessError, run
 import os
 import platform
 import shutil
 import time
+from subprocess import CalledProcessError, run
 
 if platform.system() == "Windows":
     SINGLEFILE_BINARY_PATH = os.path.join("node_modules", ".bin", "single-file.cmd")
@@ -144,7 +144,7 @@ def download_page(url, cookies_path, output_path, output_name_template = "", add
             try:
                 if not os.path.exists(expected_output):
                     raise FileNotFoundError(expected_output)
-                with open(expected_output, "r", encoding="utf-8") as f:
+                with open(expected_output, encoding="utf-8") as f:
                     content = f.read()
 
                 # Detect login page content

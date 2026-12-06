@@ -1,5 +1,9 @@
 {
+  "private": true,
+  "engines": {
+    "node": ">=24"
+  },
   "dependencies": {
-    "single-file-cli": "2.0.75"
+    "single-file-cli": "2.31.0"
   }
 }

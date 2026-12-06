@@ -58,8 +58,8 @@ Example output structure:
 # Getting Started
 
 ## Dependencies
-- Python 3.8 or newer
-- Node.js 16 or newer (only needed for HTML snapshots)
+- Python 3.11 or newer
+- Node.js 24 or newer (only needed for HTML snapshots)
 
 1.  **Install Python dependencies:**
     ```bash
@@ -93,6 +93,7 @@ You need `API_URL` and at least one way to authenticate: an `API_KEY`, or your b
 -   **`CHROME_PATH`** (Optional): The script attempts to auto-detect Chrome/Chromium on Windows, macOS, and Linux. If it fails, you can specify the path here.
 -   **`SINGLEFILE_TIMEOUT`** (Optional): Maximum time in seconds to wait for SingleFile to capture a single HTML page. Default is `60` seconds. If you have a slow connection or a busy computer and see "Capture timeout" errors, increase this value.
 -   **`COURSES_TO_SKIP`** (Optional): A list of course IDs to exclude from the export. To find a course ID, go to the course's homepage and look at the URL for the number that follows `/courses/`.
+-   **`STUDENT_ENROLLMENTS_ONLY`** (Optional): Set to the YAML boolean `true` to export only courses where Canvas lists you as a student. This excludes courses where you are only a teacher, TA, observer, or designer. It defaults to `false`. When it is `false`, teacher or TA courses may cause the exporter to archive submission records for all students Canvas permits you to view, including grades, scores, and submitted attachments.
 
 ## Running the Exporter
 
@@ -129,3 +130,15 @@ After the export is complete, the tool will display a detailed summary of all th
 
 I would love to see this script's functionality expanded and improved! I welcome all pull requests 🙂  
 Thank you!
+
+## Development
+
+Install the development dependencies, then run the linter and tests:
+
+```bash
+pip install -r requirements-dev.txt
+ruff check .
+pytest
+```
+
+The SingleFile tests run a real capture of a local test page. They are skipped unless Node.js, `npm install`, and Chrome or Chromium are available.

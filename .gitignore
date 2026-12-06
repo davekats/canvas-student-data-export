@@ -7,3 +7,7 @@ output/
 credentials.yml
 credentials.yaml
 cookies.txt
+
+.venv/
+.pytest_cache/
+.ruff_cache/
