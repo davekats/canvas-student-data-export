@@ -83,7 +83,7 @@ Create the `credentials.yaml` file with the following content:
 API_URL: https://example.instructure.com
 # --- Authentication: use either API_KEY, or the three OAuth fields below ---
 # Your Canvas API token, tried first. Leave it out to use the OAuth fields.
-API_KEY: <Your Canvas API token>
+API_KEY: "<Your Canvas API token>"
 # OAuth alternative: a developer key with its secret and a refresh token.
 # OAUTH_CLIENT_ID: "<your client id>"
 # OAUTH_CLIENT_SECRET: "<your client secret>"
