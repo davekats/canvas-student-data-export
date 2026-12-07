@@ -15,8 +15,8 @@ class RecordingCanvas:
 
 
 class StudentEnrollmentsOnlyConfigTests(unittest.TestCase):
-    def test_defaults_to_false_when_setting_is_absent(self):
-        self.assertFalse(_student_enrollments_only({}))
+    def test_defaults_to_true_when_setting_is_absent(self):
+        self.assertTrue(_student_enrollments_only({}))
 
     def test_accepts_yaml_booleans(self):
         self.assertTrue(_student_enrollments_only({"STUDENT_ENROLLMENTS_ONLY": True}))

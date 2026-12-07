@@ -6,8 +6,8 @@ import pytest
 from canvas_export import state
 from canvas_export.collect.courses import exportAllCourses
 from canvas_export.state import run
-from tests.canvas_fixtures import populate_student_course
-from tests.fake_canvas import FakeCanvas
+from tests.canvas_fixtures import COURSE, populate_student_course
+from tests.fake_canvas import FakeCanvas, json_response
 
 
 @pytest.fixture
@@ -61,13 +61,47 @@ def test_exports_a_student_course(server, exporter):
     assert run.stats.error_count == 0
 
 
-def test_student_only_filter_is_sent_to_canvas(server, exporter):
+def test_student_only_filter_is_sent_to_canvas_by_default(server, exporter):
     populate_student_course(server)
 
-    asyncio.run(exportAllCourses(student_enrollments_only=True))
+    asyncio.run(exportAllCourses())
 
-    for request in server.requests_for("/api/v1/courses"):
-        assert request["query"]["enrollment_type"] == ["student"]
+    requests = server.requests_for("/api/v1/courses")
+    assert requests and all(r["query"]["enrollment_type"] == ["student"] for r in requests)
+
+
+def test_all_enrollments_when_filter_is_off(server, exporter):
+    populate_student_course(server)
+
+    asyncio.run(exportAllCourses(student_enrollments_only=False))
+
+    assert all("enrollment_type" not in r["query"] for r in server.requests_for("/api/v1/courses"))
+
+
+def test_sections_with_the_same_code_get_separate_folders(server, exporter):
+    populate_student_course(server)
+    other_section = {**COURSE, "id": 102, "name": "Intro to Computer Science (Section 2)"}
+    server.add_handler(
+        "/api/v1/courses",
+        lambda q: json_response([COURSE, other_section] if q.get("enrollment_state") == ["active"] else []),
+    )
+
+    asyncio.run(exportAllCourses())
+
+    term_dir = exporter / "Fall 2025"
+    assert sorted(p.name for p in term_dir.iterdir()) == ["CS 101 (101)", "CS 101 (102)"]
+    first = json.loads((term_dir / "CS 101 (101)" / "CS 101.json").read_text(encoding="utf-8"))
+    second = json.loads((term_dir / "CS 101 (102)" / "CS 101.json").read_text(encoding="utf-8"))
+    assert (first["course_id"], second["course_id"]) == (101, 102)
+    assert (term_dir / "CS 101 (101)" / "course files" / "Week 1" / "slides.pdf").exists()
+
+
+def test_prints_progress_as_courses_finish(server, exporter, capsys):
+    populate_student_course(server)
+
+    asyncio.run(exportAllCourses())
+
+    assert "[1 of 1 courses finished]" in capsys.readouterr().out
 
 
 def test_courses_to_skip_are_not_exported(server, exporter):

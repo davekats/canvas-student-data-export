@@ -7,14 +7,14 @@ import sys
 
 import jsonpickle
 
-from canvas_export.client import CanvasClient
 from canvas_export.collect.assignments import download_submission_attachments, findCourseAssignments
 from canvas_export.collect.discussions import findCourseAnnouncements, findCourseDiscussions
 from canvas_export.collect.files import downloadCourseFiles
 from canvas_export.collect.modules import findCourseModules
 from canvas_export.collect.pages import findCoursePages
-from canvas_export.paths import makeValidFilename
-from canvas_export.reporting import CanvasErrorHandler, _course_log, log
+from canvas_export.paths import courseCodeFolder, courseDir, courseFolderNames, courseTermFolder
+from canvas_export.reporting import _course_log, log
+from canvas_export.startup import StartupError, checkConnection, openClient
 from canvas_export.state import run
 from canvas_export.views import courseView
 
@@ -37,12 +37,10 @@ async def getCourseView(course):
     course_view.course_id = course.id if hasattr(course, "id") else 0
 
     # Course term
-    # include[]=term returns the term as a JSON object, e.g. {"id": 1, "name": "Fall 2025"}
-    term = getattr(course, "term", None)
-    course_view.term = makeValidFilename((term.get("name") or "") if isinstance(term, dict) else "")
+    course_view.term = courseTermFolder(course)
 
     # Course code
-    course_view.course_code = makeValidFilename(course.course_code if hasattr(course, "course_code") else "")
+    course_view.course_code = courseCodeFolder(course)
 
     # Course name
     course_view.name = course.name if hasattr(course, "name") else ""
@@ -95,7 +93,7 @@ async def exportCourse(course):
         announcements_count = len(course_view.announcements)
         discussions_count = len(course_view.discussions)
 
-        log(f"  ✓ Course data exported:")
+        log("  ✓ Course data exported:")
         log(f"    • {assignments_count} assignments with {submissions_count} submissions (JSON)")
         log(f"    • {modules_count} modules (JSON)")
         log(f"    • {pages_count} pages (JSON)")
@@ -107,9 +105,10 @@ async def exportCourse(course):
 
 
 def exportAllCourseData(course_view):
-    json_str = json.dumps(json.loads(jsonpickle.encode(course_view, unpicklable=False)), indent=4)
+    # keys=True only changes non-string dict keys, and Canvas data (parsed JSON) has none.
+    json_str = json.dumps(json.loads(jsonpickle.encode(course_view, unpicklable=False, keys=True)), indent=4)
 
-    course_output_dir = os.path.join(run.output_dir, course_view.term, course_view.course_code)
+    course_output_dir = courseDir(course_view)
 
     # Create directory if not present
     if not os.path.exists(course_output_dir):
@@ -125,28 +124,32 @@ def exportAllCourseData(course_view):
     log(f"      ✓ Data saved to: {course_output_path}")
 
 
-async def exportAllCourses(student_enrollments_only=False):
+async def exportAllCourses(student_enrollments_only=True):
     """Check the credentials, then export every course concurrently. Returns course views in course-list order."""
 
     auth_description = "API key" if run.api_key else f"browser cookies from {run.cookies_path}"
     print(f"\nConnecting to Canvas using {auth_description}…\n")
 
-    async with CanvasClient(run.api_url, run.concurrency, api_key=run.api_key, cookies_path=run.cookies_path) as client:
+    # Test the cookies file, connection and credentials; any problem here stops the export.
+    try:
+        client = openClient()
+    except StartupError as e:
+        print(f"FATAL: {e}")
+        sys.exit(1)
+
+    async with client:
         run.client = client
-        # Test the connection and credentials
         try:
-            user = await run.client.get("users/self")
-            print(f"Successfully authenticated as: {user.name} (ID: {user.id})")
-            if run.user_id and user.id != run.user_id:
-                print(f"Warning: Authenticated user ID ({user.id}) does not match configured USER_ID ({run.user_id})")
-            run.user_id = user.id
-        except Exception as e:
-            error_type, message = CanvasErrorHandler.handle_canvas_exception(e, "Canvas authentication")
-            if CanvasErrorHandler.is_fatal_error(error_type):
-                print(f"FATAL: {message}")
-                sys.exit(1)
-            else:
-                CanvasErrorHandler.log_error(error_type, message, verbose=run.verbose)
+            user, notes = await checkConnection(client)
+        except StartupError as e:
+            print(f"FATAL: {e}")
+            sys.exit(1)
+        for note in notes:
+            print(f"Warning: {note}")
+        print(f"Successfully authenticated as: {user.name} (ID: {user.id})")
+        if run.user_id and user.id != run.user_id:
+            print(f"Warning: Authenticated user ID ({user.id}) does not match configured USER_ID ({run.user_id})")
+        run.user_id = user.id
 
         print(f"Creating output directory: {run.output_dir}\n")
         os.makedirs(run.output_dir, exist_ok=True)
@@ -164,5 +167,19 @@ async def exportAllCourses(student_enrollments_only=False):
             if not (course.id in skip or not hasattr(course, "name") or not hasattr(course, "term"))
         ]
 
-        print(f"Exporting {len(courses)} courses concurrently (at most {run.concurrency} Canvas requests in flight)\n")
-        return await asyncio.gather(*(exportCourse(course) for course in courses))
+        run.course_folders = courseFolderNames(courses)
+
+        total = len(courses)
+        print(f"Exporting {total} courses concurrently (at most {run.concurrency} Canvas requests in flight).")
+        print("Each course's details are shown when it finishes; a large course can take a while.\n")
+        finished = 0
+
+        async def exportWithProgress(course):
+            nonlocal finished
+            try:
+                return await exportCourse(course)
+            finally:
+                finished += 1
+                print(f"[{finished} of {total} courses finished]\n")
+
+        return await asyncio.gather(*(exportWithProgress(course) for course in courses))

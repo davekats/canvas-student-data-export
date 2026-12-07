@@ -6,14 +6,14 @@ import os
 import dateutil.parser
 
 from canvas_export.client import Forbidden, ResourceDoesNotExist, Unauthorized, _submissionObject
-from canvas_export.paths import MAX_FOLDER_NAME_SIZE, claimDownloadPath, makeValidFilename, shortenFileName
+from canvas_export.paths import MAX_FOLDER_NAME_SIZE, claimDownloadPath, courseDir, makeValidFilename, shortenFileName
 from canvas_export.reporting import CanvasErrorHandler, _collectResults, log
 from canvas_export.state import run
 from canvas_export.views import DATE_TEMPLATE, assignmentView, attachmentView, submissionView
 
 
 async def download_submission_attachments(course, course_view):
-    course_dir = os.path.join(run.output_dir, course_view.term, course_view.course_code)
+    course_dir = courseDir(course_view)
 
     # Create directory if not present
     if not os.path.exists(course_dir):

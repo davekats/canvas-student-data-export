@@ -55,6 +55,14 @@ Example output structure:
   - ...
 - all_output.json
 
+If two courses in the same term have the same course code, both folders get the course ID added, for example `CS 101 (12345)` and `CS 101 (12346)`.
+
+## Upgrading from 1.x
+
+- **Export into a new folder.** Recent 1.x versions lost the term name, so they put every course directly in the output folder. 2.0 puts each course in its term's folder again, so exporting on top of a 1.x export leaves you with two copies of each course. Use a new `--output` folder, or delete the old export first.
+- **`STUDENT_ENROLLMENTS_ONLY` now defaults to `true`.** Courses where you are only a teacher, TA, observer, or designer are skipped. Set it to `false` to export them too.
+- **Browser cookies can now be used instead of an API key**, for schools that don't let students create one. See `COOKIES_PATH` below.
+
 # Getting Started
 
 ## Dependencies
@@ -86,14 +94,14 @@ You need `API_URL` and at least one way to authenticate: an `API_KEY`, or your b
 
 ### Finding Your Credentials
 
--   **`API_URL`**: Your institution's Canvas URL.
+-   **`API_URL`**: Your school's Canvas address, for example `https://yourschool.instructure.com`. Use the address you see in your browser when you are logged in to Canvas, without `/api/v1` at the end. If your school's address redirects somewhere else, the script tells you which address to use instead.
 -   **`API_KEY`**: In Canvas, go to `Account` > `Settings`, scroll down to `Approved Integrations`, and click `+ New Access Token`. Some schools disable this for students; use `COOKIES_PATH` instead.
 -   **`COOKIES_PATH`**: Your Canvas browser session cookies in Netscape format. Used to authenticate API requests and file downloads when no `API_KEY` is set, and always required for the `--singlefile` flag. Log into Canvas, then export your cookies with a browser extension like "Get cookies.txt Clean" for Chrome right before running the script. Session cookies expire; if the script reports that Canvas rejected the credentials, re-export them.
 -   **`USER_ID`** (Optional): After logging into Canvas, visit `https://<your-canvas-url>/api/v1/users/self`. Your browser will show a JSON response; find the `id` field. If set, the script warns when your credentials authenticate a different user.
 -   **`CHROME_PATH`** (Optional): The script attempts to auto-detect Chrome/Chromium on Windows, macOS, and Linux. If it fails, you can specify the path here.
 -   **`SINGLEFILE_TIMEOUT`** (Optional): Maximum time in seconds to wait for SingleFile to capture a single HTML page. Default is `60` seconds. If you have a slow connection or a busy computer and see "Capture timeout" errors, increase this value.
 -   **`COURSES_TO_SKIP`** (Optional): A list of course IDs to exclude from the export. To find a course ID, go to the course's homepage and look at the URL for the number that follows `/courses/`.
--   **`STUDENT_ENROLLMENTS_ONLY`** (Optional): Set to the YAML boolean `true` to export only courses where Canvas lists you as a student. This excludes courses where you are only a teacher, TA, observer, or designer. It defaults to `false`. When it is `false`, teacher or TA courses may cause the exporter to archive submission records for all students Canvas permits you to view, including grades, scores, and submitted attachments.
+-   **`STUDENT_ENROLLMENTS_ONLY`** (Optional): Defaults to `true`, which exports only courses where Canvas lists you as a student and skips courses where you are only a teacher, TA, observer, or designer. Set it to the YAML boolean `false` to export those courses too. Be careful: for teacher or TA courses, the exporter may archive submission records for all students Canvas permits you to view, including grades, scores, and submitted attachments.
 
 ## Running the Exporter
 
@@ -113,6 +121,8 @@ You can also run it as `python -m canvas_export [options]`, or as `canvas-export
 | `-o`, `--output <path>` | Directory to store exported data.             | `./output`         |
 | `-j`, `--concurrency <n>` | Maximum number of concurrent Canvas requests. | `8`              |
 | `--singlefile`          | Enable HTML snapshot capture with SingleFile. | Disabled           |
+| `-y`, `--yes`           | Don't pause before HTML snapshots to let you refresh your cookies. The pause is also skipped when the script isn't run from a terminal. | Disabled |
+| `--diagnose`            | Check your setup without exporting anything, and print a report to paste into an issue. | Disabled |
 | `-v`, `--verbose`       | Enable verbose output for debugging.          | Disabled           |
 | `--version`             | Show the version of the tool and exit.        | N/A                |
 
@@ -126,7 +136,17 @@ python export.py
 python export.py -o /path/to/my-canvas-backup --singlefile
 ```
 
-After the export is complete, the tool will display a detailed summary of all the data that was successfully extracted, including counts of assignments, files, and pages, as well as any warnings or errors encountered.
+Courses are exported at the same time, and each course's details are printed when that course finishes. After the export is complete, the tool will display a detailed summary of all the data that was successfully extracted, including counts of assignments, files, and pages, as well as any warnings or errors encountered.
+
+## Troubleshooting
+
+If the export stops with an error you can't fix, run:
+
+```bash
+python export.py --diagnose
+```
+
+It checks your `API_URL`, your login, your course list, and the first course's data without saving anything, and prints a short report. The report leaves out your name, your course names and content, and your credentials. Please include it when you open an issue.
 
 # Contribute
 

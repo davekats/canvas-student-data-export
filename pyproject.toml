@@ -40,13 +40,10 @@ line-length = 120
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "B", "I", "UP"]
 
-[tool.ruff.lint.per-file-ignores]
-# Existing code from export.py. Remove these as the code is cleaned up.
-"canvas_export/**" = ["B018", "F541", "F841", "UP015", "UP031", "UP039"]
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+filterwarnings = ["error"]
 markers = [
     "singlefile: runs a real SingleFile capture (needs Node.js, npm install, and Chrome/Chromium)",
 ]

@@ -9,7 +9,8 @@ import jsonpickle
 
 from canvas_export import __version__, state
 from canvas_export.collect.courses import exportAllCourses
-from canvas_export.config import _load_credentials, _student_enrollments_only
+from canvas_export.config import _load_credentials, _normalize_api_url, _student_enrollments_only
+from canvas_export.diagnose import diagnose
 from canvas_export.singlefile import override_chrome_path, override_singlefile_timeout
 from canvas_export.snapshots import (
     downloadAssignmentPages,
@@ -35,6 +36,14 @@ def main():
         "-j", "--concurrency", type=int, default=8, help="Maximum number of concurrent Canvas requests (default: 8)"
     )
     parser.add_argument("--singlefile", action="store_true", help="Enable HTML snapshot capture with SingleFile.")
+    parser.add_argument(
+        "-y", "--yes", action="store_true", help="Don't stop to ask for confirmation (for scripts and scheduled runs)."
+    )
+    parser.add_argument(
+        "--diagnose",
+        action="store_true",
+        help="Check the setup without exporting anything, and print a report to paste into an issue.",
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose output for debugging.")
     parser.add_argument("--version", action="version", version=f"Canvas Student Data Export Tool {__version__}")
 
@@ -56,20 +65,17 @@ def main():
         missing.append("API_KEY or COOKIES_PATH")
 
     # COOKIES_PATH is also required for SingleFile snapshots
-    if args.singlefile:
-        print("Note: --singlefile is enabled. Please ensure your browser cookies")
-        print("      are fresh by logging into Canvas and then re-exporting")
-        print("      them using the chrome extension right before running this script.\n")
-        input("Press Enter to continue...")
-        if creds.get("API_KEY") and not creds.get("COOKIES_PATH"):
-            missing.append("COOKIES_PATH")
+    if args.singlefile and creds.get("API_KEY") and not creds.get("COOKIES_PATH"):
+        missing.append("COOKIES_PATH")
 
     if missing:
         print(f"Error: {args.config} is missing required field(s): {', '.join(missing)}.")
         print("Copy credentials.yml.example to credentials.yml and fill it in.")
         sys.exit(1)
 
-    api_url = creds["API_URL"].strip().rstrip("/")
+    api_url, notes = _normalize_api_url(creds["API_URL"])
+    for note in notes:
+        print(f"Warning: {note}")
     api_key = str(creds.get("API_KEY") or "").strip()  # Remove leading/trailing whitespace which is a common issue
     cookies_path = creds.get("COOKIES_PATH") or ""
     # Optional: only used to warn when the credentials belong to a different user
@@ -108,6 +114,18 @@ def main():
         verbose=args.verbose,
         concurrency=args.concurrency,
     )
+
+    if args.diagnose:
+        asyncio.run(diagnose(student_enrollments_only))
+        return
+
+    if args.singlefile:
+        print("Note: --singlefile is enabled. Please ensure your browser cookies")
+        print("      are fresh by logging into Canvas and then re-exporting")
+        print("      them using the chrome extension right before running this script.\n")
+        # Pause so cookies can be refreshed first, unless told not to or nobody is there to press Enter.
+        if not args.yes and sys.stdin.isatty():
+            input("Press Enter to continue...")
 
     all_courses_views = asyncio.run(exportAllCourses(student_enrollments_only))
 
@@ -155,7 +173,8 @@ def main():
             print(f"    • {html_pages_saved_in_course} HTML snapshots saved\n")
 
     print("Exporting data from all courses combined as one file: all_output.json")
-    json_str = jsonpickle.encode(all_courses_views, unpicklable=False, indent=4)
+    # keys=True only changes non-string dict keys, and Canvas data (parsed JSON) has none.
+    json_str = jsonpickle.encode(all_courses_views, unpicklable=False, keys=True, indent=4)
 
     all_output_path = os.path.join(run.output_dir, "all_output.json")
 

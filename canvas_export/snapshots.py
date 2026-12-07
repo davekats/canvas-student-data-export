@@ -6,7 +6,7 @@ import re
 
 from bs4 import BeautifulSoup
 
-from canvas_export.paths import MAX_FOLDER_NAME_SIZE, makeValidFilename, shortenFileName
+from canvas_export.paths import MAX_FOLDER_NAME_SIZE, courseDir, makeValidFilename, shortenFileName
 from canvas_export.singlefile import download_page
 from canvas_export.state import run
 
@@ -59,7 +59,7 @@ def downloadCourseHomePageHTML(api_url, course_view, cookies_path, verbose=False
     if not cookies_path or run.stop_html_downloads:
         return 0
 
-    dl_dir = os.path.join(run.output_dir, course_view.term, course_view.course_code)
+    dl_dir = courseDir(course_view)
     homepage_path = os.path.join(dl_dir, "homepage.html")
     url = f"{api_url}/courses/{course_view.course_id}"
 
@@ -72,14 +72,14 @@ def downloadCourseGradesHTML(api_url, course_view, cookies_path, verbose=False):
     if not cookies_path or run.stop_html_downloads:
         return 0
 
-    dl_dir = os.path.join(run.output_dir, course_view.term, course_view.course_code)
+    dl_dir = courseDir(course_view)
     grades_path = os.path.join(dl_dir, "grades.html")
     url = f"{api_url}/courses/{course_view.course_id}/grades"
     additional_args = ("--remove-hidden-elements=false",)
 
     if _download_page_if_not_exists(url, grades_path, cookies_path, additional_args, verbose=verbose):
         # We only proceed with BeautifulSoup modifications if the file was newly downloaded or already existed.
-        with open(grades_path, "r+t", encoding="utf-8") as grades_file:
+        with open(grades_path, "r+", encoding="utf-8") as grades_file:
             grades_html = BeautifulSoup(grades_file, "html.parser")
 
             button = grades_html.select_one("#show_all_details_button")
@@ -125,7 +125,7 @@ def downloadAssignmentPages(api_url, course_view, cookies_path, verbose=False):
     if not cookies_path or not course_view.assignments or run.stop_html_downloads:
         return pages_saved
 
-    base_assign_dir = os.path.join(run.output_dir, course_view.term, course_view.course_code, "assignments")
+    base_assign_dir = os.path.join(courseDir(course_view), "assignments")
 
     # Download assignment list page
     assignment_list_path = os.path.join(base_assign_dir, "assignment_list.html")
@@ -179,7 +179,7 @@ def downloadCourseModulePages(api_url, course_view, cookies_path, verbose=False)
     if not cookies_path or not course_view.modules or run.stop_html_downloads:
         return pages_saved
 
-    modules_dir = os.path.join(run.output_dir, course_view.term, course_view.course_code, "modules")
+    modules_dir = os.path.join(courseDir(course_view), "modules")
 
     # Downloads the modules page
     module_list_path = os.path.join(modules_dir, "modules_list.html")
@@ -206,7 +206,7 @@ def downloadCourseAnnouncementPages(api_url, course_view, cookies_path, verbose=
     if not cookies_path or not course_view.announcements or run.stop_html_downloads:
         return pages_saved
 
-    base_announce_dir = os.path.join(run.output_dir, course_view.term, course_view.course_code, "announcements")
+    base_announce_dir = os.path.join(courseDir(course_view), "announcements")
 
     # Download announcement list
     announcement_list_path = os.path.join(base_announce_dir, "announcement_list.html")
@@ -239,7 +239,7 @@ def downloadCourseDiscussionPages(api_url, course_view, cookies_path, verbose=Fa
     if not cookies_path or not course_view.discussions or run.stop_html_downloads:
         return pages_saved
 
-    base_discussion_dir = os.path.join(run.output_dir, course_view.term, course_view.course_code, "discussions")
+    base_discussion_dir = os.path.join(courseDir(course_view), "discussions")
 
     # Download discussion list
     discussion_list_path = os.path.join(base_discussion_dir, "discussion_list.html")
