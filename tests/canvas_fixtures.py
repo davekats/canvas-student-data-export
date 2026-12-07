@@ -113,6 +113,42 @@ def populate_student_course(server):
         ],
     )
 
+    # The whole thread, three levels deep. The entries/replies routes above only reach two.
+    server.add_json(
+        f"{api}/discussion_topics/31/view",
+        {
+            "participants": [{"id": 7, "display_name": "Test Student"}, {"id": 2, "display_name": "Professor"}],
+            "view": [
+                {
+                    "id": 301,
+                    "user_id": 7,
+                    "parent_id": None,
+                    "message": "<p>Hi, I'm new</p>",
+                    "created_at": "2025-09-02T10:00:00Z",
+                    "replies": [
+                        {
+                            "id": 302,
+                            "user_id": 2,
+                            "parent_id": 301,
+                            "message": "<p>Welcome!</p>",
+                            "created_at": "2025-09-02T11:00:00Z",
+                            "replies": [
+                                {
+                                    "id": 303,
+                                    "user_id": 7,
+                                    "parent_id": 302,
+                                    "message": "<p>Thanks!</p>",
+                                    "created_at": "2025-09-02T12:00:00Z",
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+            "new_entries": [],
+        },
+    )
+
     # Pages
     server.add_list(f"{api}/pages", [{"page_id": 41, "url": "syllabus", "title": "Syllabus"}])
     server.add_json(

@@ -98,6 +98,7 @@ async def _canvasLines(student_enrollments_only):
             f"Courses: {len(active)} active, {len(completed)} completed, {len(skipped)} skipped by COURSES_TO_SKIP"
             f" (STUDENT_ENROLLMENTS_ONLY: {str(student_enrollments_only).lower()})"
         )
+        lines.append(f"Your own files (--user-files): {await _probe(client, 'users/self/files')}")
         courses = [c for c in active + completed if c.id not in run.courses_to_skip]
         terms = sum(1 for c in courses if (getattr(c, "term", None) or {}).get("name"))
         lines.append(f"Courses with a term name: {terms} of {len(courses)}")

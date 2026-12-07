@@ -16,6 +16,11 @@ def claimDownloadPath(path):
     return True
 
 
+def markFileSaved(course_id, file_id):
+    """Record that a course file is in the export, so links to it don't download it again."""
+    run.saved_file_ids.setdefault(course_id, set()).add(file_id)
+
+
 # Max PATH length is 260 characters on Windows. 70 is just an estimate for a reasonable max folder name to prevent the chance of reaching the limit
 # Applies to modules, assignments, announcements, and discussions
 # If a folder exceeds this limit, a "-" will be added to the end to indicate it was shortened ("..." not valid)

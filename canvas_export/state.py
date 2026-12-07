@@ -17,6 +17,11 @@ class RunState:
     output_dir: str = "./output"
     verbose: bool = False
     concurrency: int = 8
+    # What to leave out of (or add to) the export; see the --skip-* and --user-files flags
+    skip_submissions: bool = False
+    skip_files: bool = False
+    skip_linked: bool = False
+    user_files: bool = False
     # CanvasClient shared by all export functions (set by exportAllCourses())
     client: object = None
     stats: ExtractionStats = field(default_factory=ExtractionStats)
@@ -24,6 +29,8 @@ class RunState:
     course_folders: dict = field(default_factory=dict)
     # Destination paths claimed by a download in this run (see claimDownloadPath)
     claimed_paths: set = field(default_factory=set)
+    # Course ID -> IDs of the course's files already saved by this run, so linked files aren't saved twice
+    saved_file_ids: dict = field(default_factory=dict)
     # The "own submission only" note is printed once per run
     own_submission_note_shown: bool = False
     # Stop HTML downloads if the cookies turn out to be invalid

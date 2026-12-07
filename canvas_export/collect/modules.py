@@ -3,7 +3,14 @@
 import asyncio
 import os
 
-from canvas_export.paths import MAX_FOLDER_NAME_SIZE, claimDownloadPath, courseDir, makeValidFilename, shortenFileName
+from canvas_export.paths import (
+    MAX_FOLDER_NAME_SIZE,
+    claimDownloadPath,
+    courseDir,
+    makeValidFilename,
+    markFileSaved,
+    shortenFileName,
+)
 from canvas_export.reporting import CanvasErrorHandler, _collectResults, _countError, log
 from canvas_export.state import run
 from canvas_export.views import moduleItemView, moduleView
@@ -81,7 +88,10 @@ async def getModuleItemView(course, module, module_item, modules_dir):
     # External URL
     module_item_view.external_url = str(module_item.external_url) if hasattr(module_item, "external_url") else ""
 
-    if module_item_view.content_type == "File":
+    if module_item_view.content_type == "Page" and getattr(module_item, "page_url", None):
+        module_item_view.page_url = str(module_item.page_url)
+
+    if module_item_view.content_type == "File" and not run.skip_files:
         # If problems arise due to long pathnames, changing module.name to module.id might help
         # A change would also have to be made in downloadCourseModulePages(api_url, course_view, cookies_path)
         module_name = makeValidFilename(str(module.name))
@@ -106,6 +116,7 @@ async def getModuleItemView(course, module, module_item, modules_dir):
                 log(f"        Downloaded: {module_file.display_name}")
             else:
                 log(f"        File already exists: {module_file.display_name}")
+            markFileSaved(course.id, module_file.id)
         except Exception as e:
             error_type, message = CanvasErrorHandler.handle_canvas_exception(e, "module file download")
             _countError(error_type)
