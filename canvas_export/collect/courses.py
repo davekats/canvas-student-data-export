@@ -12,6 +12,8 @@ from canvas_export.collect.discussions import findCourseAnnouncements, findCours
 from canvas_export.collect.files import downloadCourseFiles
 from canvas_export.collect.modules import findCourseModules
 from canvas_export.collect.pages import findCoursePages
+from canvas_export.collect.user_files import downloadUserFiles
+from canvas_export.crawl import crawlCourseLinks
 from canvas_export.paths import courseCodeFolder, courseDir, courseFolderNames, courseTermFolder
 from canvas_export.reporting import _course_log, log
 from canvas_export.startup import StartupError, checkConnection, openClient
@@ -79,8 +81,13 @@ async def exportCourse(course):
     try:
         course_view = await getCourseView(course)
 
-        log("  Downloading submission attachments")
-        await download_submission_attachments(course, course_view)
+        if not run.skip_linked:
+            log("  Following links in course content")
+            await crawlCourseLinks(course, course_view)
+
+        if not run.skip_files:
+            log("  Downloading submission attachments")
+            await download_submission_attachments(course, course_view)
 
         log("  Exporting all course data")
         exportAllCourseData(course_view)
@@ -182,4 +189,8 @@ async def exportAllCourses(student_enrollments_only=True):
                 finished += 1
                 print(f"[{finished} of {total} courses finished]\n")
 
-        return await asyncio.gather(*(exportWithProgress(course) for course in courses))
+        course_views = await asyncio.gather(*(exportWithProgress(course) for course in courses))
+
+        if run.user_files:
+            await downloadUserFiles()
+        return course_views

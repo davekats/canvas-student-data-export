@@ -37,6 +37,24 @@ def main():
     )
     parser.add_argument("--singlefile", action="store_true", help="Enable HTML snapshot capture with SingleFile.")
     parser.add_argument(
+        "--user-files",
+        action="store_true",
+        help="Also download your own files from Canvas (My Files), including files from courses you can no longer see.",
+    )
+    parser.add_argument(
+        "--skip-submissions", action="store_true", help="Don't export assignment submissions or their attachments."
+    )
+    parser.add_argument(
+        "--skip-files",
+        action="store_true",
+        help="Don't download any files (course files, module files, linked files, submission attachments).",
+    )
+    parser.add_argument(
+        "--skip-linked",
+        action="store_true",
+        help="Don't follow links in course content to pages and files that Canvas doesn't list.",
+    )
+    parser.add_argument(
         "-y", "--yes", action="store_true", help="Don't stop to ask for confirmation (for scripts and scheduled runs)."
     )
     parser.add_argument(
@@ -50,6 +68,8 @@ def main():
     args = parser.parse_args()
     if args.concurrency < 1:
         parser.error("--concurrency must be at least 1")
+    if args.user_files and args.skip_files:
+        parser.error("--user-files and --skip-files can't be used together")
 
     if args.config is None:
         # The default used to be credentials.yaml; keep reading it when it's the only one present.
@@ -113,6 +133,10 @@ def main():
         output_dir=args.output,
         verbose=args.verbose,
         concurrency=args.concurrency,
+        skip_submissions=args.skip_submissions,
+        skip_files=args.skip_files,
+        skip_linked=args.skip_linked,
+        user_files=args.user_files,
     )
 
     if args.diagnose:

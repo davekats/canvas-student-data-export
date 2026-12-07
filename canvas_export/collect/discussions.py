@@ -4,9 +4,10 @@ import asyncio
 
 import dateutil.parser
 
-from canvas_export.reporting import CanvasErrorHandler, _collectResults, _countError
+from canvas_export.client import Forbidden
+from canvas_export.reporting import CanvasErrorHandler, _collectResults, _countError, log
 from canvas_export.state import run
-from canvas_export.views import discussionView, topicEntryView, topicReplyView
+from canvas_export.views import DATE_TEMPLATE, discussionView, topicEntryView, topicReplyView
 
 
 async def findCourseAnnouncements(course):
@@ -53,30 +54,94 @@ async def getDiscussionView(course, discussion_topic):
     # URL
     discussion_view.url = str(discussion_topic.html_url) if hasattr(discussion_topic, "html_url") else ""
 
-    # Keeps track of how many topic_entries there are.
-    topic_entries_counter = 0
-
     # Topic entries
-    if hasattr(discussion_topic, "discussion_subentry_count") and discussion_topic.discussion_subentry_count > 0:
-        entries_path = f"courses/{course.id}/discussion_topics/{discussion_topic.id}/entries"
+    if getattr(discussion_topic, "discussion_subentry_count", 0):
         try:
-            discussion_topic_entries = await run.client.getAll(entries_path)
-            topic_entries_counter = len(discussion_topic_entries)
-
-            discussion_view.topic_entries = await asyncio.gather(
-                *(getTopicEntryView(entries_path, topic_entry) for topic_entry in discussion_topic_entries)
-            )
+            discussion_view.topic_entries = await getThreadFromView(course, discussion_topic)
+        except Forbidden as e:
+            if "require_initial_post" not in str(e):
+                discussion_view.topic_entries = await getThreadFromEntries(course, discussion_topic)
+            else:
+                log(f"    Note: Replies to '{discussion_view.title}' are only visible after you post in it.")
+                run.stats.student_limitation_warnings += 1
         except Exception as e:
-            error_type, message = CanvasErrorHandler.handle_canvas_exception(e, "discussion topic entry processing")
-            CanvasErrorHandler.log_error(error_type, message, verbose=run.verbose)
-            _countError(error_type)
+            if run.verbose:
+                log(f"    Full thread unavailable for '{discussion_view.title}' ({e}); getting two levels of replies")
+            discussion_view.topic_entries = await getThreadFromEntries(course, discussion_topic)
 
     # Amount of pages
     discussion_view.amount_pages = (
-        int(topic_entries_counter / 50) + 1
+        int(len(discussion_view.topic_entries) / 50) + 1
     )  # Typically 50 topic entries are stored on a page before it creates another page.
 
     return discussion_view
+
+
+def _formatDate(value):
+    try:
+        return dateutil.parser.parse(value).strftime(DATE_TEMPLATE) if value else ""
+    except (ValueError, TypeError, OverflowError):
+        return ""
+
+
+async def getThreadFromView(course, discussion_topic):
+    """Return the whole reply tree, however deep, from the topic's /view endpoint."""
+    view = await run.client.get(f"courses/{course.id}/discussion_topics/{discussion_topic.id}/view")
+    # Entries carry only a user ID; the names are in the participants list.
+    names = {p.get("id"): p.get("display_name") or "" for p in getattr(view, "participants", None) or []}
+    entries = list(getattr(view, "view", None) or [])
+    _mergeNewEntries(entries, getattr(view, "new_entries", None) or [])
+    return [_threadEntryView(entry, names, topicEntryView) for entry in entries]
+
+
+def _mergeNewEntries(entries, new_entries):
+    """Insert entries posted after Canvas cached the view into the tree, under their parents."""
+    by_id = {}
+
+    def index(items):
+        for item in items:
+            by_id[item.get("id")] = item
+            index(item.get("replies") or [])
+
+    index(entries)
+    # Lower IDs are older, so a parent is always placed before its replies.
+    for entry in sorted(new_entries, key=lambda e: e.get("id") or 0):
+        if entry.get("id") in by_id:
+            continue
+        parent = by_id.get(entry.get("parent_id"))
+        if parent is None:
+            entries.append(entry)
+        else:
+            parent["replies"] = (parent.get("replies") or []) + [entry]
+        by_id[entry.get("id")] = entry
+
+
+def _threadEntryView(entry, names, view_class):
+    entry_view = view_class()
+    entry_view.id = entry.get("id", 0)
+    entry_view.author = names.get(entry.get("user_id")) or entry.get("user_name") or ""
+    entry_view.posted_date = _formatDate(entry.get("created_at"))
+    # Deleted entries have no message but keep their place so their replies stay in the thread.
+    entry_view.body = entry.get("message") or ""
+    entry_view.topic_replies = [_threadEntryView(reply, names, topicReplyView) for reply in entry.get("replies") or []]
+    return entry_view
+
+
+async def getThreadFromEntries(course, discussion_topic):
+    """Return top-level entries and their direct replies. Used when /view isn't available."""
+    entries_path = f"courses/{course.id}/discussion_topics/{discussion_topic.id}/entries"
+    try:
+        discussion_topic_entries = await run.client.getAll(entries_path)
+        return list(
+            await asyncio.gather(
+                *(getTopicEntryView(entries_path, topic_entry) for topic_entry in discussion_topic_entries)
+            )
+        )
+    except Exception as e:
+        error_type, message = CanvasErrorHandler.handle_canvas_exception(e, "discussion topic entry processing")
+        CanvasErrorHandler.log_error(error_type, message, verbose=run.verbose)
+        _countError(error_type)
+        return []
 
 
 async def getTopicEntryView(entries_path, topic_entry):

@@ -4,7 +4,8 @@ import asyncio
 
 import dateutil.parser
 
-from canvas_export.reporting import CanvasErrorHandler, _collectResults
+from canvas_export.client import Forbidden, Unauthorized
+from canvas_export.reporting import CanvasErrorHandler, _collectResults, log
 from canvas_export.state import run
 from canvas_export.views import DATE_TEMPLATE, pageView
 
@@ -19,6 +20,11 @@ async def getCoursePageUrls(course):
         for page in pages:
             if hasattr(page, "url"):
                 page_urls.append(str(page.url))
+    except (Unauthorized, Forbidden):
+        # Many courses hide the Pages list from students; linked pages are still found by following links.
+        followed = "" if run.skip_linked else " Pages linked from other content are still exported."
+        log(f"    Note: This course hides its list of pages.{followed}")
+        run.stats.student_limitation_warnings += 1
     except Exception as e:
         error_msg = str(e)
         if "Not Found" not in error_msg:
@@ -48,6 +54,9 @@ async def getPageView(course, url):
     # ID
     # Canvas calls a page's ID "page_id"
     page_view.id = getattr(page, "page_id", getattr(page, "id", 0))
+
+    # URL name; a renamed page answers its old URL with its new one
+    page_view.url = str(getattr(page, "url", url))
 
     # Title
     page_view.title = str(page.title) if hasattr(page, "title") else ""

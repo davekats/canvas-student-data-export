@@ -3,12 +3,15 @@
 import asyncio
 import os
 
-from canvas_export.paths import claimDownloadPath, courseDir, makeValidFilename, makeValidFolderPath
+from canvas_export.paths import claimDownloadPath, courseDir, makeValidFilename, makeValidFolderPath, markFileSaved
 from canvas_export.reporting import CanvasErrorHandler, log
 from canvas_export.state import run
 
 
 async def downloadCourseFiles(course, course_view):
+    if run.skip_files:
+        return
+
     # file full_name starts with "course files"
     dl_dir = courseDir(course_view)
 
@@ -35,10 +38,10 @@ async def downloadCourseFiles(course, course_view):
             folders[folder_id] = asyncio.ensure_future(run.client.get(f"courses/{course.id}/folders/{folder_id}"))
         return folders[folder_id]
 
-    await asyncio.gather(*(downloadCourseFile(file, dl_dir, getFolder) for file in files_list))
+    await asyncio.gather(*(downloadCourseFile(course, file, dl_dir, getFolder) for file in files_list))
 
 
-async def downloadCourseFile(file, dl_dir, getFolder):
+async def downloadCourseFile(course, file, dl_dir, getFolder):
     try:
         file_folder = await getFolder(file.folder_id)
 
@@ -56,6 +59,7 @@ async def downloadCourseFile(file, dl_dir, getFolder):
             log(f"      ✓ Saved: {file.display_name}")
         else:
             log(f"      ✓ Already exists: {file.display_name}")
+        markFileSaved(course.id, file.id)
     except Exception as e:
         error_type, message = CanvasErrorHandler.handle_canvas_exception(e, f"file download for {file.display_name}")
         CanvasErrorHandler.log_error(error_type, message, verbose=run.verbose)

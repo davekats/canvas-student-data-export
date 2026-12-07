@@ -13,6 +13,9 @@ class ExtractionStats:
         self.module_items_found = 0
         self.files_downloaded = 0
         self.attachments_downloaded = 0
+        self.linked_pages_found = 0
+        self.linked_files_downloaded = 0
+        self.user_files_downloaded = 0
         self.html_pages_downloaded = 0
         self.json_files_created = 0
         self.student_limitation_warnings = 0
@@ -25,13 +28,17 @@ Data Extraction Summary:
   • {self.submissions_found} submissions found (your own)
   • {self.announcements_found} announcements found
   • {self.discussions_found} discussions found
-  • {self.pages_found} pages found
+  • {self.pages_found} pages found ({self.linked_pages_found} of them only through links)
   • {self.modules_found} modules found
   • {self.module_items_found} module items found
 
 Files Downloaded:
   • {self.files_downloaded} course files downloaded
-  • {self.attachments_downloaded} assignment attachments downloaded"""
+  • {self.attachments_downloaded} assignment attachments downloaded
+  • {self.linked_files_downloaded} files linked from course content downloaded"""
+
+        if self.user_files_downloaded:
+            summary_text += f"\n  • {self.user_files_downloaded} of your own files downloaded"
 
         if singlefile_enabled:
             summary_text += f"\n  • {self.html_pages_downloaded} HTML pages captured"

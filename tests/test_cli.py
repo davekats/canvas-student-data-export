@@ -44,6 +44,7 @@ def test_diagnose_reports_without_writing_or_leaking(monkeypatch, capsys, tmp_pa
     assert "Courses with a term name: 1 of 1" in report
     assert "  assignments: HTTP 200, 1 item" in report
     assert "  files: HTTP 200, 1 item" in report
+    assert "Your own files (--user-files): HTTP 404" in report
     for private in ("secret-token-123", "Test Student", "Intro to Computer Science", "CS 101"):
         assert private not in report
     assert not output.exists()

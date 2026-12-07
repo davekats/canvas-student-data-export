@@ -6,10 +6,11 @@ This is useful when you are graduating or leaving your college or university, an
 The tool exports the following data:
 - Course Assignments (including submissions and attachments)
 - Course Announcements
-- Course Discussions
-- Course Pages
-- Course Files
+- Course Discussions (the whole thread, however deeply replies are nested)
+- Course Pages, including pages that are only linked from other content
+- Course Files, including files that are only linked from other content
 - Course Modules
+- (Optional) Your own files ("My Files" in Canvas), with `--user-files`
 - (Optional) HTML snapshots of:
     - Course Home Page
     - Grades Page
@@ -35,6 +36,8 @@ Example output structure:
     - course files/
       - file_1.docx
       - file_2.png
+    - linked files/
+      - file_3.pdf
     - discussions/
       - Sample Discussion
         - discussion_1.html
@@ -53,14 +56,19 @@ Example output structure:
     - ...
 - Spring 2024
   - ...
+- My Files/ (with `--user-files`)
+  - ...
 - all_output.json
 
 If two courses in the same term have the same course code, both folders get the course ID added, for example `CS 101 (12345)` and `CS 101 (12346)`.
+
+Many courses hide their Pages or Files lists from students, and some pages are only linked from other pages. The tool follows links in assignments, pages, announcements and discussions (and in the pages it finds that way) to Canvas pages and files in the same course. Linked pages are added to the course's JSON with the other pages. Linked files that aren't already in `course files` or `modules` are saved in `linked files`. Use `--skip-linked` to turn this off.
 
 ## Upgrading from 1.x
 
 - **Export into a new folder.** Recent 1.x versions lost the term name, so they put every course directly in the output folder. 2.0 puts each course in its term's folder again, so exporting on top of a 1.x export leaves you with two copies of each course. Use a new `--output` folder, or delete the old export first.
 - **`STUDENT_ENROLLMENTS_ONLY` now defaults to `true`.** Courses where you are only a teacher, TA, observer, or designer are skipped. Set it to `false` to export them too.
+- **The JSON has a few additions.** Discussion replies have their own `topic_replies` list for deeper replies, pages have their `url` name, and Page items in modules have a `page_url`.
 - **Browser cookies can now be used instead of an API key**, for schools that don't let students create one. See `COOKIES_PATH` below.
 
 # Getting Started
@@ -121,6 +129,10 @@ You can also run it as `python -m canvas_export [options]`, or as `canvas-export
 | `-o`, `--output <path>` | Directory to store exported data.             | `./output`         |
 | `-j`, `--concurrency <n>` | Maximum number of concurrent Canvas requests. | `8`              |
 | `--singlefile`          | Enable HTML snapshot capture with SingleFile. | Disabled           |
+| `--user-files`          | Also download your own files from Canvas ("My Files"), including files from courses you can no longer see. | Disabled |
+| `--skip-submissions`    | Don't export assignment submissions or their attachments. | Disabled |
+| `--skip-files`          | Don't download any files: course files, module files, linked files and submission attachments. The JSON data is still exported. | Disabled |
+| `--skip-linked`         | Don't follow links in course content to pages and files that Canvas doesn't list. | Disabled |
 | `-y`, `--yes`           | Don't pause before HTML snapshots to let you refresh your cookies. The pause is also skipped when the script isn't run from a terminal. | Disabled |
 | `--diagnose`            | Check your setup without exporting anything, and print a report to paste into an issue. | Disabled |
 | `-v`, `--verbose`       | Enable verbose output for debugging.          | Disabled           |

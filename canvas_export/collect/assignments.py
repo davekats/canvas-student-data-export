@@ -13,6 +13,9 @@ from canvas_export.views import DATE_TEMPLATE, assignmentView, attachmentView, s
 
 
 async def download_submission_attachments(course, course_view):
+    if run.skip_files:
+        return
+
     course_dir = courseDir(course_view)
 
     # Create directory if not present
@@ -112,6 +115,10 @@ async def getAssignmentView(course, assignment):
         if hasattr(assignment, "submissions_download_url")
         else ""
     )
+
+    if run.skip_submissions:
+        run.stats.assignments_found += 1
+        return assignment_view
 
     submissions_path = f"courses/{course.id}/assignments/{assignment.id}/submissions"
     try:

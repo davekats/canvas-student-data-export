@@ -11,6 +11,8 @@ class moduleItemView:
 
     url = ""
     external_url = ""
+    # For Page items: the page's URL name, as used by /courses/:id/pages/:url
+    page_url = ""
 
 
 class moduleView:
@@ -25,6 +27,8 @@ class moduleView:
 
 class pageView:
     id = 0
+    # The page's URL name, as used by /courses/:id/pages/:url
+    url = ""
 
     title = ""
     body = ""
@@ -38,6 +42,11 @@ class topicReplyView:
     author = ""
     posted_date = ""
     body = ""
+    # Replies to this reply, for threads nested more than two levels deep
+    topic_replies = []
+
+    def __init__(self):
+        self.topic_replies = []
 
 
 class topicEntryView:

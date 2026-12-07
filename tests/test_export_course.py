@@ -47,8 +47,11 @@ def test_exports_a_student_course(server, exporter):
     assert [a["title"] for a in data["announcements"]] == ["Welcome"]
     [discussion] = data["discussions"]
     [entry] = discussion["topic_entries"]
-    assert entry["body"] == "<p>Hi, I'm new</p>"
-    assert entry["topic_replies"][0]["body"] == "<p>Welcome!</p>"
+    assert (entry["author"], entry["body"]) == ("Test Student", "<p>Hi, I'm new</p>")
+    [reply] = entry["topic_replies"]
+    assert (reply["author"], reply["body"]) == ("Professor", "<p>Welcome!</p>")
+    [reply_to_reply] = reply["topic_replies"]
+    assert (reply_to_reply["author"], reply_to_reply["body"]) == ("Test Student", "<p>Thanks!</p>")
 
     assert [(p["id"], p["title"]) for p in data["pages"]] == [(41, "Syllabus")]
     assert [m["name"] for m in data["modules"]] == ["Week 1"]
