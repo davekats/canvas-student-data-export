@@ -1,16 +1,21 @@
+"""Run SingleFile to capture a web page as a single HTML file."""
+
 import os
 import platform
 import shutil
 import time
 from subprocess import CalledProcessError, run
 
+# `npm install` puts SingleFile in node_modules at the project root, next to this package.
+NODE_MODULES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "node_modules")
+
 if platform.system() == "Windows":
-    SINGLEFILE_BINARY_PATH = os.path.join("node_modules", ".bin", "single-file.cmd")
+    SINGLEFILE_BINARY_PATH = os.path.join(NODE_MODULES, ".bin", "single-file.cmd")
 else:
-    SINGLEFILE_BINARY_PATH = os.path.join("node_modules", ".bin", "single-file")
+    SINGLEFILE_BINARY_PATH = os.path.join(NODE_MODULES, ".bin", "single-file")
 
 # Prefer calling the Node entry directly for reliable cross-platform arg passing
-SINGLEFILE_NODE_ENTRY = os.path.join("node_modules", "single-file-cli", "single-file-node.js")
+SINGLEFILE_NODE_ENTRY = os.path.join(NODE_MODULES, "single-file-cli", "single-file-node.js")
 
 # Default Chrome/Chromium executable path is determined heuristically per-OS.
 

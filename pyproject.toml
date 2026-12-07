@@ -1,3 +1,38 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "canvas-student-data-export"
+version = "2.0.0.dev0"
+description = "Export nearly all of a student's Canvas LMS data"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = [
+    "beautifulsoup4>=4.12,<5",
+    "httpx>=0.28,<1",
+    "jsonpickle>=3.0,<5",
+    "python-dateutil>=2.8,<5",
+    "PyYAML>=6.0,<7",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9,<10",
+    "ruff>=0.17,<0.18",
+]
+
+[project.scripts]
+canvas-export = "canvas_export.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/davekats/canvas-student-data-export"
+
+[tool.setuptools]
+packages = ["canvas_export", "canvas_export.collect"]
+
 [tool.ruff]
 target-version = "py311"
 line-length = 120
@@ -6,8 +41,8 @@ line-length = 120
 select = ["E4", "E7", "E9", "F", "B", "I", "UP"]
 
 [tool.ruff.lint.per-file-ignores]
-# Existing code that is being rewritten. Remove these once the rewrite lands.
-"export.py" = ["B018", "F541", "F841", "I001", "UP015", "UP031", "UP039"]
+# Existing code from export.py. Remove these as the code is cleaned up.
+"canvas_export/**" = ["B018", "F541", "F841", "UP015", "UP031", "UP039"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

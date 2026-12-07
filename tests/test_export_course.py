@@ -1,10 +1,11 @@
 import asyncio
 import json
-from types import SimpleNamespace
 
 import pytest
 
-import export
+from canvas_export import state
+from canvas_export.collect.courses import exportAllCourses
+from canvas_export.state import run
 from tests.canvas_fixtures import populate_student_course
 from tests.fake_canvas import FakeCanvas
 
@@ -17,26 +18,18 @@ def server():
 
 
 @pytest.fixture
-def exporter(monkeypatch, tmp_path, server):
-    """Point the exporter's module-level settings at the fake server and a temp output folder."""
+def exporter(tmp_path, server):
+    """Start a fresh run pointed at the fake server and a temp output folder."""
     out = tmp_path / "output"
-    monkeypatch.setattr(export, "args", SimpleNamespace(verbose=False, concurrency=4, singlefile=False), raising=False)
-    monkeypatch.setattr(export, "API_URL", server.base_url)
-    monkeypatch.setattr(export, "API_KEY", "token-123")
-    monkeypatch.setattr(export, "COOKIES_PATH", "")
-    monkeypatch.setattr(export, "USER_ID", 0)
-    monkeypatch.setattr(export, "COURSES_TO_SKIP", [])
-    monkeypatch.setattr(export, "DL_LOCATION", str(out))
-    monkeypatch.setattr(export, "extraction_stats", export.ExtractionStats())
-    monkeypatch.setattr(export, "_claimed_paths", set())
-    monkeypatch.setattr(export, "own_submission_note_shown", False)
-    return out
+    state.reset(api_url=server.base_url, api_key="token-123", output_dir=str(out), concurrency=4)
+    yield out
+    state.reset()
 
 
 def test_exports_a_student_course(server, exporter):
     populate_student_course(server)
 
-    views = asyncio.run(export.exportAllCourses())
+    views = asyncio.run(exportAllCourses())
 
     assert len(views) == 1
     course_dir = exporter / "Fall 2025" / "CS 101"
@@ -65,23 +58,23 @@ def test_exports_a_student_course(server, exporter):
     assert (course_dir / "modules" / "Week 1" / "files" / "slides.pdf").read_bytes() == b"slides-bytes"
     assert (course_dir / "assignments" / "Essay 1" / "900_essay.docx").read_bytes() == b"essay-bytes"
 
-    assert export.extraction_stats.error_count == 0
+    assert run.stats.error_count == 0
 
 
 def test_student_only_filter_is_sent_to_canvas(server, exporter):
     populate_student_course(server)
 
-    asyncio.run(export.exportAllCourses(student_enrollments_only=True))
+    asyncio.run(exportAllCourses(student_enrollments_only=True))
 
     for request in server.requests_for("/api/v1/courses"):
         assert request["query"]["enrollment_type"] == ["student"]
 
 
-def test_courses_to_skip_are_not_exported(server, exporter, monkeypatch):
+def test_courses_to_skip_are_not_exported(server, exporter):
     populate_student_course(server)
-    monkeypatch.setattr(export, "COURSES_TO_SKIP", [101])
+    run.courses_to_skip = [101]
 
-    views = asyncio.run(export.exportAllCourses())
+    views = asyncio.run(exportAllCourses())
 
     assert views == []
     assert server.requests_for("/api/v1/courses/101/assignments") == []

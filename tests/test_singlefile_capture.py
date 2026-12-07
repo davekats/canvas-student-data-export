@@ -4,9 +4,7 @@ from pathlib import Path
 
 import pytest
 
-import singlefile
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
+from canvas_export import singlefile
 
 pytestmark = pytest.mark.singlefile
 
@@ -15,7 +13,7 @@ def _missing_requirements():
     missing = []
     if not shutil.which("node"):
         missing.append("node")
-    if not (REPO_ROOT / singlefile.SINGLEFILE_NODE_ENTRY).exists():
+    if not Path(singlefile.SINGLEFILE_NODE_ENTRY).exists():
         missing.append("single-file-cli (run npm install)")
     if not singlefile.CHROME_PATH:
         missing.append("Chrome/Chromium")
@@ -23,15 +21,13 @@ def _missing_requirements():
 
 
 @pytest.fixture(autouse=True)
-def singlefile_ready(monkeypatch):
+def singlefile_ready():
     missing = _missing_requirements()
     if missing:
         message = "SingleFile capture needs: " + ", ".join(missing)
         if os.environ.get("REQUIRE_SINGLEFILE"):
             pytest.fail(message)
         pytest.skip(message)
-    # singlefile.py looks for node_modules relative to the working directory
-    monkeypatch.chdir(REPO_ROOT)
 
 
 def _write_page(path, title, body):
