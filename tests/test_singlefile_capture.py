@@ -35,8 +35,9 @@ def singlefile_ready(monkeypatch):
 
 
 def _write_page(path, title, body):
-    path.write_text(f"<!doctype html><html><head><title>{title}</title></head><body>{body}</body></html>",
-                    encoding="utf-8")
+    path.write_text(
+        f"<!doctype html><html><head><title>{title}</title></head><body>{body}</body></html>", encoding="utf-8"
+    )
     return path
 
 
@@ -67,7 +68,7 @@ def test_overwrites_an_existing_file(tmp_path):
 
 
 def test_login_page_is_rejected_and_removed(tmp_path):
-    source = _write_page(tmp_path / "login.html", "Log in to Canvas", "<form id=\"new_login_data\"></form>")
+    source = _write_page(tmp_path / "login.html", "Log in to Canvas", '<form id="new_login_data"></form>')
     out_dir = tmp_path / "out"
     out_dir.mkdir()
 

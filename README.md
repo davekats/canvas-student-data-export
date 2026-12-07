@@ -133,11 +133,12 @@ Thank you!
 
 ## Development
 
-Install the development dependencies, then run the linter and tests:
+Install the development dependencies, then run the linter, format check, and tests. Run `ruff format .` to format your changes.
 
 ```bash
 pip install -r requirements-dev.txt
 ruff check .
+ruff format --check .
 pytest
 ```
 
