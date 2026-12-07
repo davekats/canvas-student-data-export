@@ -1,3 +1,13 @@
+> **Version 2.0 is ready to try on the [`next` branch](https://github.com/davekats/canvas-student-data-export/tree/next).** It's faster, can log in with your browser cookies instead of an API token, finds pages and files that are only linked from other course content, and saves whole discussion threads. It needs Python 3.11 or newer. To try it:
+>
+> ```bash
+> git clone -b next https://github.com/davekats/canvas-student-data-export.git
+> cd canvas-student-data-export
+> pip install -r requirements.txt
+> ```
+>
+> The README on that branch covers setup and what's changed. If something doesn't work, please open an issue and include the output of `python export.py --diagnose`.
+
 # Introduction
 
 The Canvas Student Data Export Tool exports nearly all of a student's data from the Instructure Canvas Learning Management System (Canvas LMS).  
@@ -58,7 +68,7 @@ Example output structure:
 # Getting Started
 
 ## Dependencies
-- Python 3.8 or newer
+- Python 3.9 or newer
 - Node.js 16 or newer (only needed for HTML snapshots)
 
 1.  **Install Python dependencies:**
