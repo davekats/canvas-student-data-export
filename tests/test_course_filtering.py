@@ -24,9 +24,7 @@ class StudentEnrollmentsOnlyConfigTests(unittest.TestCase):
     def test_rejects_non_boolean_values(self):
         for value in ("true", "false", 1, None):
             with self.subTest(value=value):
-                with self.assertRaisesRegex(
-                    ValueError, "STUDENT_ENROLLMENTS_ONLY must be true or false"
-                ):
+                with self.assertRaisesRegex(ValueError, "STUDENT_ENROLLMENTS_ONLY must be true or false"):
                     _student_enrollments_only({"STUDENT_ENROLLMENTS_ONLY": value})
 
 

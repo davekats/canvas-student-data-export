@@ -114,4 +114,4 @@ class FakeCanvas:
             next_query = {k: v[0] for k, v in query.items()}
             next_query["page"] = str(page + 1)
             headers["Link"] = f'<{self.url(path)}?{urlencode(next_query)}>; rel="next"'
-        return json_response(items[start:start + per_page], headers=headers)
+        return json_response(items[start : start + per_page], headers=headers)

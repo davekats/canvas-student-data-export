@@ -52,8 +52,7 @@ def test_get_sends_bearer_token_and_json_accept_header(server):
 def test_cookie_auth_sends_session_cookies_and_no_authorization(server, tmp_path):
     cookies = tmp_path / "cookies.txt"
     cookies.write_text(
-        "# Netscape HTTP Cookie File\n"
-        "127.0.0.1\tFALSE\t/\tFALSE\t0\tcanvas_session\tsession-abc\n",
+        "# Netscape HTTP Cookie File\n127.0.0.1\tFALSE\t/\tFALSE\t0\tcanvas_session\tsession-abc\n",
         encoding="utf-8",
     )
     server.add_json("/api/v1/users/self", {"id": 42, "name": "Student"})
@@ -103,12 +102,15 @@ def test_get_all_follows_link_header_pagination(server):
     assert all(r["query"]["enrollment_state"] == ["active"] for r in requests)
 
 
-@pytest.mark.parametrize("limited", [
-    Response(429, "Too Many Requests"),
-    Response(403, "403 Forbidden (Rate Limit Exceeded)"),
-    Response(503, "Service Unavailable"),
-    Response(502, "Bad Gateway"),
-])
+@pytest.mark.parametrize(
+    "limited",
+    [
+        Response(429, "Too Many Requests"),
+        Response(403, "403 Forbidden (Rate Limit Exceeded)"),
+        Response(503, "Service Unavailable"),
+        Response(502, "Bad Gateway"),
+    ],
+)
 def test_rate_limited_and_temporary_errors_are_retried(server, fast_sleep, limited):
     server.add("/api/v1/users/self", limited, limited, json_response({"id": 1}))
 
@@ -128,15 +130,18 @@ def test_rate_limit_gives_up_after_max_retries(server, fast_sleep):
     assert len(server.requests_for("/api/v1/users/self")) == export.CanvasClient.MAX_RETRIES + 1
 
 
-@pytest.mark.parametrize("response, error", [
-    (Response(401, '{"status":"unauthenticated"}'), export.InvalidAccessToken),
-    (Response(401, '{"errors":[]}', {"WWW-Authenticate": 'Bearer realm="canvas-lms"'}), export.InvalidAccessToken),
-    (Response(401, '{"status":"unauthorized"}'), export.Unauthorized),
-    (Response(403, '{"status":"forbidden"}'), export.Forbidden),
-    (Response(404, '{"errors":[]}'), export.ResourceDoesNotExist),
-    (Response(500, "Internal Server Error"), export.CanvasException),
-    (Response(400, '{"errors":[]}'), export.CanvasException),
-])
+@pytest.mark.parametrize(
+    "response, error",
+    [
+        (Response(401, '{"status":"unauthenticated"}'), export.InvalidAccessToken),
+        (Response(401, '{"errors":[]}', {"WWW-Authenticate": 'Bearer realm="canvas-lms"'}), export.InvalidAccessToken),
+        (Response(401, '{"status":"unauthorized"}'), export.Unauthorized),
+        (Response(403, '{"status":"forbidden"}'), export.Forbidden),
+        (Response(404, '{"errors":[]}'), export.ResourceDoesNotExist),
+        (Response(500, "Internal Server Error"), export.CanvasException),
+        (Response(400, '{"errors":[]}'), export.CanvasException),
+    ],
+)
 def test_error_statuses_raise_the_matching_exception(server, fast_sleep, response, error):
     server.add("/api/v1/thing", response)
 
