@@ -1,3 +1,13 @@
+> **Version 2.0 is ready to try on the [`next` branch](https://github.com/davekats/canvas-student-data-export/tree/next).** It's faster, can log in with your browser cookies instead of an API token, finds pages and files that are only linked from other course content, and saves whole discussion threads. It needs Python 3.11 or newer. To try it:
+>
+> ```bash
+> git clone -b next https://github.com/davekats/canvas-student-data-export.git
+> cd canvas-student-data-export
+> pip install -r requirements.txt
+> ```
+>
+> The README on that branch covers setup and what's changed. If something doesn't work, please open an issue and include the output of `python export.py --diagnose`.
+
 # Introduction
 
 The Canvas Student Data Export Tool exports nearly all of a student's data from the Instructure Canvas Learning Management System (Canvas LMS).  
@@ -58,7 +68,7 @@ Example output structure:
 # Getting Started
 
 ## Dependencies
-- Python 3.8 or newer
+- Python 3.9 or newer
 - Node.js 16 or newer (only needed for HTML snapshots)
 
 1.  **Install Python dependencies:**
@@ -107,7 +117,7 @@ COOKIES_PATH: ./cookies.txt
 -   **`API_URL`**: Your institution's Canvas URL.
 -   **`API_KEY`**: In Canvas, go to `Account` > `Settings`, scroll down to `Approved Integrations`, and click `+ New Access Token`.
 -   **`USER_ID`**: After logging into Canvas, visit `https://<your-canvas-url>/api/v1/users/self`. Your browser will show a JSON response; find the `id` field.
--   **`COOKIES_PATH`**: Required **only if** you use the `--singlefile` flag. Browser cookies are needed to download complete HTML pages as if you were logged in. The script will now detect if your cookies are expired or invalid and will stop downloading HTML pages to prevent errors. For best results, log into Canvas and then export your cookies right before running the script. Use a browser extension like "Get cookies.txt Clean" for Chrome to export them in Netscape format.
+-   **`COOKIES_PATH`**: Required **only if** you use the `--singlefile` flag. Browser cookies are needed to download complete HTML pages as if you were logged in. The script will now detect if your cookies are expired or invalid and will stop downloading HTML pages to prevent errors. For best results, log into Canvas and then export your cookies right before running the script. Use a browser extension like "Get cookies.txt LOCALLY" for Chrome or "cookies.txt" for Firefox to export them in Netscape format.
 -   **`CHROME_PATH`** (Optional): The script attempts to auto-detect Chrome/Chromium on Windows, macOS, and Linux. If it fails, you can specify the path here.
 -   **`SINGLEFILE_TIMEOUT`** (Optional): Maximum time in seconds to wait for SingleFile to capture a single HTML page. Default is `60` seconds. If you have a slow connection or a busy computer and see "Capture timeout" errors, increase this value.
 -   **`COURSES_TO_SKIP`** (Optional): A list of course IDs to exclude from the export. To find a course ID, go to the course's homepage and look at the URL for the number that follows `/courses/`.
