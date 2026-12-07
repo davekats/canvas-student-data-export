@@ -103,6 +103,8 @@ Once your `credentials.yml` is set up, run the script:
 python export.py [options]
 ```
 
+You can also run it as `python -m canvas_export [options]`, or as `canvas-export [options]` from the environment where you ran `pip install`.
+
 **Options:**
 
 | Flag                    | Description                                   | Default            |

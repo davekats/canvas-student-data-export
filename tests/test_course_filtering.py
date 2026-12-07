@@ -1,7 +1,8 @@
 import asyncio
 import unittest
 
-from export import _get_courses_to_export, _student_enrollments_only
+from canvas_export.collect.courses import _get_courses_to_export
+from canvas_export.config import _student_enrollments_only
 
 
 class RecordingCanvas:

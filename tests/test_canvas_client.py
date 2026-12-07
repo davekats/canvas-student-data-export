@@ -4,7 +4,7 @@ import os
 import httpx
 import pytest
 
-import export
+from canvas_export import client as canvas_client
 from tests.fake_canvas import FakeCanvas, Response, json_response
 
 
@@ -34,7 +34,7 @@ def run(coro):
 
 
 async def _with_client(server, func, api_key="token-123", cookies_path=""):
-    async with export.CanvasClient(server.base_url, 4, api_key=api_key, cookies_path=cookies_path) as client:
+    async with canvas_client.CanvasClient(server.base_url, 4, api_key=api_key, cookies_path=cookies_path) as client:
         return await func(client)
 
 
@@ -72,12 +72,12 @@ def test_connection_errors_are_retried_then_raised(fast_sleep):
     unused.stop()  # nothing listens on this port any more
 
     async def call():
-        async with export.CanvasClient(base_url, 2, api_key="token") as client:
+        async with canvas_client.CanvasClient(base_url, 2, api_key="token") as client:
             await client.get("users/self")
 
     with pytest.raises(httpx.ConnectError):
         run(call())
-    assert len(fast_sleep) == export.CanvasClient.MAX_RETRIES
+    assert len(fast_sleep) == canvas_client.CanvasClient.MAX_RETRIES
 
 
 def test_while1_prefix_is_stripped(server):
@@ -124,22 +124,25 @@ def test_rate_limited_and_temporary_errors_are_retried(server, fast_sleep, limit
 def test_rate_limit_gives_up_after_max_retries(server, fast_sleep):
     server.add("/api/v1/users/self", Response(429, "Too Many Requests"))
 
-    with pytest.raises(export.CanvasException):
+    with pytest.raises(canvas_client.CanvasException):
         run(_with_client(server, lambda c: c.get("users/self")))
 
-    assert len(server.requests_for("/api/v1/users/self")) == export.CanvasClient.MAX_RETRIES + 1
+    assert len(server.requests_for("/api/v1/users/self")) == canvas_client.CanvasClient.MAX_RETRIES + 1
 
 
 @pytest.mark.parametrize(
     "response, error",
     [
-        (Response(401, '{"status":"unauthenticated"}'), export.InvalidAccessToken),
-        (Response(401, '{"errors":[]}', {"WWW-Authenticate": 'Bearer realm="canvas-lms"'}), export.InvalidAccessToken),
-        (Response(401, '{"status":"unauthorized"}'), export.Unauthorized),
-        (Response(403, '{"status":"forbidden"}'), export.Forbidden),
-        (Response(404, '{"errors":[]}'), export.ResourceDoesNotExist),
-        (Response(500, "Internal Server Error"), export.CanvasException),
-        (Response(400, '{"errors":[]}'), export.CanvasException),
+        (Response(401, '{"status":"unauthenticated"}'), canvas_client.InvalidAccessToken),
+        (
+            Response(401, '{"errors":[]}', {"WWW-Authenticate": 'Bearer realm="canvas-lms"'}),
+            canvas_client.InvalidAccessToken,
+        ),
+        (Response(401, '{"status":"unauthorized"}'), canvas_client.Unauthorized),
+        (Response(403, '{"status":"forbidden"}'), canvas_client.Forbidden),
+        (Response(404, '{"errors":[]}'), canvas_client.ResourceDoesNotExist),
+        (Response(500, "Internal Server Error"), canvas_client.CanvasException),
+        (Response(400, '{"errors":[]}'), canvas_client.CanvasException),
     ],
 )
 def test_error_statuses_raise_the_matching_exception(server, fast_sleep, response, error):
@@ -166,7 +169,7 @@ def test_failed_download_leaves_no_partial_file(server, tmp_path):
     server.add("/files/1/download", Response(500, "error"))
     target = tmp_path / "file.pdf"
 
-    with pytest.raises(export.CanvasException):
+    with pytest.raises(canvas_client.CanvasException):
         run(_with_client(server, lambda c: c.download(server.url("/files/1/download"), str(target))))
 
     assert os.listdir(tmp_path) == []
