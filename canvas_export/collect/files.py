@@ -3,14 +3,14 @@
 import asyncio
 import os
 
-from canvas_export.paths import claimDownloadPath, makeValidFilename, makeValidFolderPath
+from canvas_export.paths import claimDownloadPath, courseDir, makeValidFilename, makeValidFolderPath
 from canvas_export.reporting import CanvasErrorHandler, log
 from canvas_export.state import run
 
 
 async def downloadCourseFiles(course, course_view):
     # file full_name starts with "course files"
-    dl_dir = os.path.join(run.output_dir, course_view.term, course_view.course_code)
+    dl_dir = courseDir(course_view)
 
     # Create directory if not present
     if not os.path.exists(dl_dir):

@@ -32,7 +32,7 @@ def makeValidFilename(input_str):
     input_str = re.sub(r"\s+", " ", input_str)
 
     # Remove invalid characters
-    valid_chars = "-_.() %s%s" % (string.ascii_letters, string.digits)
+    valid_chars = "-_.() " + string.ascii_letters + string.digits
     input_str = input_str.replace("+", " ")  # Canvas default for spaces
     input_str = input_str.replace(":", "-")
     input_str = input_str.replace("/", "-")
@@ -54,7 +54,7 @@ def makeValidFolderPath(input_str):
     input_str = re.sub(r"\s+", " ", input_str)
 
     # Remove invalid characters
-    valid_chars = "-_.()/ %s%s" % (string.ascii_letters, string.digits)
+    valid_chars = "-_.()/ " + string.ascii_letters + string.digits
     input_str = input_str.replace("+", " ")  # Canvas default for spaces
     input_str = input_str.replace(":", "-")
     input_str = "".join(c for c in input_str if c in valid_chars)
@@ -82,3 +82,41 @@ def shortenFileName(string, shorten_by) -> str:
     string += "-"
 
     return string
+
+
+def courseTermFolder(course):
+    """The term folder name for a course from GET /courses?include[]=term."""
+    # include[]=term returns the term as a JSON object, e.g. {"id": 1, "name": "Fall 2025"}
+    term = getattr(course, "term", None)
+    return makeValidFilename((term.get("name") or "") if isinstance(term, dict) else "")
+
+
+def courseCodeFolder(course):
+    return makeValidFilename(course.course_code if hasattr(course, "course_code") else "")
+
+
+def courseFolderNames(courses):
+    """Map each course ID to its folder name inside its term folder.
+
+    The folder is the course code. When two courses in the same term have the same
+    code (for example two sections of one course), each gets its course ID appended,
+    e.g. "CS 101 (12345)". Names are compared case-insensitively because Windows and
+    macOS treat "CS 101" and "cs 101" as the same folder.
+    """
+
+    def key(course):
+        return (courseTermFolder(course).casefold(), courseCodeFolder(course).casefold())
+
+    counts = {}
+    for course in courses:
+        counts[key(course)] = counts.get(key(course), 0) + 1
+    return {
+        course.id: courseCodeFolder(course) + (f" ({course.id})" if counts[key(course)] > 1 else "")
+        for course in courses
+    }
+
+
+def courseDir(course_view):
+    """The folder a course is exported to: <output>/<term>/<course folder>."""
+    folder = run.course_folders.get(course_view.course_id, course_view.course_code)
+    return os.path.join(run.output_dir, course_view.term, folder)

@@ -127,7 +127,7 @@ class CanvasClient:
             raise
         os.replace(temp_path, path)
 
-    async def _request(self, url, params=None, save_to=None):
+    async def _request(self, url, params=None, save_to=None, check=True):
         for attempt in range(self.MAX_RETRIES + 1):
             last_attempt = attempt == self.MAX_RETRIES
             try:
@@ -146,11 +146,12 @@ class CanvasClient:
                     break
             # Back off outside the semaphore so other requests keep flowing.
             await asyncio.sleep(min(2**attempt, 30) + random.random())
-        self._raiseForStatus(response)
+        if check:
+            self._raiseForStatus(response)
         return response
 
     @staticmethod
-    def _json(response):
+    def json(response):
         # Canvas prefixes JSON with "while(1);" for cookie-authenticated requests unless
         # the request asks for application/json (which this client always does). Strip
         # it anyway in case a server or proxy ignores the Accept header.
@@ -159,10 +160,14 @@ class CanvasClient:
             text = text[len("while(1);") :]
         return json.loads(text)
 
+    async def fetch(self, path, **params):
+        """GET a path and return the raw response, without raising for an error status."""
+        return await self._request(path, params, check=False)
+
     async def get(self, path, factory=_canvasObject, **params):
         """GET a single API object."""
         response = await self._request(path, params)
-        return factory(self._json(response))
+        return factory(self.json(response))
 
     async def getAll(self, path, factory=_canvasObject, **params):
         """GET every page of a paginated API list, following the Link: rel="next" headers."""
@@ -170,7 +175,7 @@ class CanvasClient:
         url, params = path, {"per_page": 100, **params}
         while url:
             response = await self._request(url, params)
-            items.extend(factory(item) for item in self._json(response))
+            items.extend(factory(item) for item in self.json(response))
             url, params = response.links.get("next", {}).get("url"), None
         return items
 

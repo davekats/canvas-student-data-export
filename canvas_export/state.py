@@ -20,6 +20,8 @@ class RunState:
     # CanvasClient shared by all export functions (set by exportAllCourses())
     client: object = None
     stats: ExtractionStats = field(default_factory=ExtractionStats)
+    # Course ID -> folder name inside its term folder (see paths.courseFolderNames)
+    course_folders: dict = field(default_factory=dict)
     # Destination paths claimed by a download in this run (see claimDownloadPath)
     claimed_paths: set = field(default_factory=set)
     # The "own submission only" note is printed once per run

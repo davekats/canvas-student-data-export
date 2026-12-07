@@ -3,14 +3,14 @@
 import asyncio
 import os
 
-from canvas_export.paths import MAX_FOLDER_NAME_SIZE, claimDownloadPath, makeValidFilename, shortenFileName
+from canvas_export.paths import MAX_FOLDER_NAME_SIZE, claimDownloadPath, courseDir, makeValidFilename, shortenFileName
 from canvas_export.reporting import CanvasErrorHandler, _collectResults, _countError, log
 from canvas_export.state import run
 from canvas_export.views import moduleItemView, moduleView
 
 
 async def findCourseModules(course, course_view):
-    modules_dir = os.path.join(run.output_dir, course_view.term, course_view.course_code, "modules")
+    modules_dir = os.path.join(courseDir(course_view), "modules")
 
     # Create modules directory if not present
     if not os.path.exists(modules_dir):

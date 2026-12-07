@@ -39,12 +39,12 @@ class CanvasErrorHandler:
             if "submission" in operation_description.lower():
                 return (
                     "student_limitation",
-                    f"Not authorized to download every student's assignment submission. This is normal for student accounts.",
+                    "Not authorized to download every student's assignment submission. This is normal for student accounts.",
                 )
             elif "file" in operation_description.lower():
                 return (
                     "student_limitation",
-                    f"Not authorized to download some course files. This is normal for student accounts.",
+                    "Not authorized to download some course files. This is normal for student accounts.",
                 )
             else:
                 return (
@@ -88,11 +88,6 @@ class CanvasErrorHandler:
                     log(traceback.format_exc().rstrip())
         else:
             log(f"    {message}")
-
-    @staticmethod
-    def is_fatal_error(error_type):
-        """Check if an error type should stop execution"""
-        return error_type in ["authentication", "canvas_error", "authorization"]
 
 
 def _countError(error_type):
