@@ -16,6 +16,7 @@ class ExtractionStats:
         self.linked_pages_found = 0
         self.linked_files_downloaded = 0
         self.user_files_downloaded = 0
+        self.files_skipped = 0
         self.html_pages_downloaded = 0
         self.json_files_created = 0
         self.student_limitation_warnings = 0
@@ -39,6 +40,8 @@ Files Downloaded:
 
         if self.user_files_downloaded:
             summary_text += f"\n  • {self.user_files_downloaded} of your own files downloaded"
+        if self.files_skipped:
+            summary_text += f"\n  • {self.files_skipped} files left out by --max-file-size or --skip-extensions"
 
         if singlefile_enabled:
             summary_text += f"\n  • {self.html_pages_downloaded} HTML pages captured"

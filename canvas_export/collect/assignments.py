@@ -6,6 +6,7 @@ import os
 import dateutil.parser
 
 from canvas_export.client import Forbidden, ResourceDoesNotExist, Unauthorized, _submissionObject
+from canvas_export.filters import skipFile
 from canvas_export.paths import MAX_FOLDER_NAME_SIZE, claimDownloadPath, courseDir, makeValidFilename, shortenFileName
 from canvas_export.reporting import CanvasErrorHandler, _collectResults, log
 from canvas_export.state import run
@@ -25,14 +26,15 @@ async def download_submission_attachments(course, course_view):
     downloads = []
     for assignment in course_view.assignments:
         for submission in assignment.submissions:
+            attachments = [a for a in submission.attachments if not skipFile(a.filename, a.size, log)]
             assignment_title = makeValidFilename(str(assignment.title))
             assignment_title = shortenFileName(assignment_title, len(assignment_title) - MAX_FOLDER_NAME_SIZE)
             attachment_dir = os.path.join(course_dir, "assignments", assignment_title)
             if len(assignment.submissions) != 1:
                 attachment_dir = os.path.join(attachment_dir, str(submission.user_id))
-            if (not os.path.exists(attachment_dir)) and (submission.attachments):
+            if (not os.path.exists(attachment_dir)) and attachments:
                 os.makedirs(attachment_dir)
-            for attachment in submission.attachments:
+            for attachment in attachments:
                 filepath = os.path.join(
                     attachment_dir, makeValidFilename(str(attachment.id) + "_" + attachment.filename)
                 )
@@ -188,6 +190,7 @@ async def getAssignmentView(course, assignment):
                     attach_view.url = attachment.url
                     attach_view.id = attachment.id
                     attach_view.filename = attachment.filename
+                    attach_view.size = getattr(attachment, "size", None) or 0
                     sub_view.attachments.append(attach_view)
                 assignment_view.submissions.append(sub_view)
                 run.stats.submissions_found += 1

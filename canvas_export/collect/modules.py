@@ -3,6 +3,7 @@
 import asyncio
 import os
 
+from canvas_export.filters import skipFile
 from canvas_export.paths import (
     MAX_FOLDER_NAME_SIZE,
     claimDownloadPath,
@@ -110,7 +111,9 @@ async def getModuleItemView(course, module, module_item, modules_dir):
             module_file_path = os.path.join(module_dir, makeValidFilename(str(module_file.display_name)))
 
             # Download file if it doesn't already exist
-            if claimDownloadPath(module_file_path):
+            if skipFile(module_file.display_name, getattr(module_file, "size", None), log):
+                pass
+            elif claimDownloadPath(module_file_path):
                 await run.client.download(module_file.url, module_file_path)
                 run.stats.files_downloaded += 1
                 log(f"        Downloaded: {module_file.display_name}")

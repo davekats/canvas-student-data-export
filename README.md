@@ -109,6 +109,8 @@ You need `API_URL` and at least one way to authenticate: an `API_KEY`, or your b
 -   **`CHROME_PATH`** (Optional): The script attempts to auto-detect Chrome/Chromium on Windows, macOS, and Linux. If it fails, you can specify the path here.
 -   **`SINGLEFILE_TIMEOUT`** (Optional): Maximum time in seconds to wait for SingleFile to capture a single HTML page. Default is `60` seconds. If you have a slow connection or a busy computer and see "Capture timeout" errors, increase this value.
 -   **`COURSES_TO_SKIP`** (Optional): A list of course IDs to exclude from the export. To find a course ID, go to the course's homepage and look at the URL for the number that follows `/courses/`.
+-   **`MAX_FILE_SIZE`** (Optional): Files larger than this aren't downloaded, for example `100MB` or `1.5GB` (units are KB, MB, GB or TB). Each skipped file is named in the output, and the summary at the end counts them. The `--max-file-size` flag overrides it.
+-   **`SKIP_EXTENSIONS`** (Optional): A list of file extensions not to download, for example `[mp4, mov]`. The `--skip-extensions` flag overrides it.
 -   **`STUDENT_ENROLLMENTS_ONLY`** (Optional): Defaults to `true`, which exports only courses where Canvas lists you as a student and skips courses where you are only a teacher, TA, observer, or designer. Set it to the YAML boolean `false` to export those courses too. Be careful: for teacher or TA courses, the exporter may archive submission records for all students Canvas permits you to view, including grades, scores, and submitted attachments.
 
 ## Running the Exporter
@@ -132,6 +134,8 @@ You can also run it as `python -m canvas_export [options]`, or as `canvas-export
 | `--user-files`          | Also download your own files from Canvas ("My Files"), including files from courses you can no longer see. | Disabled |
 | `--skip-submissions`    | Don't export assignment submissions or their attachments. | Disabled |
 | `--skip-files`          | Don't download any files: course files, module files, linked files and submission attachments. The JSON data is still exported. | Disabled |
+| `--max-file-size <size>` | Don't download files larger than this, for example `100MB` or `1.5GB`. Useful for leaving out lecture recordings. Can also be set with `MAX_FILE_SIZE`. | No limit |
+| `--skip-extensions <list>` | Don't download files with these extensions, for example `mp4,mov`. Can also be set with `SKIP_EXTENSIONS`. | None |
 | `--skip-linked`         | Don't follow links in course content to pages and files that Canvas doesn't list. | Disabled |
 | `-y`, `--yes`           | Don't pause before HTML snapshots to let you refresh your cookies. The pause is also skipped when the script isn't run from a terminal. | Disabled |
 | `--diagnose`            | Check your setup without exporting anything, and print a report to paste into an issue. | Disabled |

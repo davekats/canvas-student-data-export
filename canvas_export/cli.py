@@ -9,7 +9,13 @@ import jsonpickle
 
 from canvas_export import __version__, state
 from canvas_export.collect.courses import exportAllCourses
-from canvas_export.config import _load_credentials, _normalize_api_url, _student_enrollments_only
+from canvas_export.config import (
+    _load_credentials,
+    _normalize_api_url,
+    _parse_extensions,
+    _parse_size,
+    _student_enrollments_only,
+)
 from canvas_export.diagnose import diagnose
 from canvas_export.singlefile import override_chrome_path, override_singlefile_timeout
 from canvas_export.snapshots import (
@@ -48,6 +54,16 @@ def main():
         "--skip-files",
         action="store_true",
         help="Don't download any files (course files, module files, linked files, submission attachments).",
+    )
+    parser.add_argument(
+        "--max-file-size",
+        metavar="SIZE",
+        help="Don't download files larger than this, e.g. 100MB or 1.5GB (also MAX_FILE_SIZE in the credentials file).",
+    )
+    parser.add_argument(
+        "--skip-extensions",
+        metavar="LIST",
+        help="Don't download files with these extensions, e.g. mp4,mov (also SKIP_EXTENSIONS in the credentials file).",
     )
     parser.add_argument(
         "--skip-linked",
@@ -112,6 +128,17 @@ def main():
         print(f"Error: {e}.")
         sys.exit(1)
 
+    # File filters: the command line wins over the credentials file
+    try:
+        size_setting = args.max_file_size if args.max_file_size is not None else creds.get("MAX_FILE_SIZE")
+        max_file_size = _parse_size(size_setting) if size_setting not in (None, "") else 0
+    except ValueError as e:
+        print(f"Error: MAX_FILE_SIZE / --max-file-size: {e}.")
+        sys.exit(1)
+    skip_extensions = _parse_extensions(
+        args.skip_extensions if args.skip_extensions is not None else creds.get("SKIP_EXTENSIONS")
+    )
+
     chrome_path_override = creds.get("CHROME_PATH")
     if chrome_path_override:
         override_chrome_path(chrome_path_override)
@@ -137,6 +164,8 @@ def main():
         skip_files=args.skip_files,
         skip_linked=args.skip_linked,
         user_files=args.user_files,
+        max_file_size=max_file_size,
+        skip_extensions=skip_extensions,
     )
 
     if args.diagnose:
