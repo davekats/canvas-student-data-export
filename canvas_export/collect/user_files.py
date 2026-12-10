@@ -8,6 +8,7 @@ import asyncio
 import os
 
 from canvas_export.client import Forbidden, ResourceDoesNotExist, Unauthorized
+from canvas_export.filters import skipFile
 from canvas_export.paths import claimDownloadPath, makeValidFilename, makeValidFolderPath
 from canvas_export.reporting import CanvasErrorHandler, _countError
 from canvas_export.state import run
@@ -45,6 +46,8 @@ async def _downloadUserFile(file, base, folder_paths):
     name = makeValidFilename(str(getattr(file, "display_name", "") or file.id))
     if not getattr(file, "url", None):
         print(f"  Skipping locked file: {name}")
+        return
+    if skipFile(name, getattr(file, "size", None), print):
         return
     folder = os.path.join(base, folder_paths.get(getattr(file, "folder_id", None), ""))
     path = os.path.join(folder, name)

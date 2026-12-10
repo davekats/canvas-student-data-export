@@ -16,6 +16,7 @@ from bs4 import BeautifulSoup
 
 from canvas_export.client import Forbidden, ResourceDoesNotExist, Unauthorized
 from canvas_export.collect.pages import getPageView
+from canvas_export.filters import skipFile
 from canvas_export.paths import claimDownloadPath, courseDir, makeValidFilename, markFileSaved
 from canvas_export.reporting import CanvasErrorHandler, _countError, log
 from canvas_export.state import run
@@ -167,6 +168,8 @@ async def _getFile(file_id, course_id):
     if not getattr(file, "url", None):
         # Locked files have no download URL.
         log(f"    Skipping linked file '{getattr(file, 'display_name', file_id)}': it is locked")
+        return None
+    if skipFile(getattr(file, "display_name", file_id), getattr(file, "size", None), log):
         return None
     return file
 

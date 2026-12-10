@@ -100,6 +100,8 @@ class attachmentView:
 
     filename = ""
     url = ""
+    # In bytes, as Canvas reports it
+    size = 0
 
 
 class assignmentView:

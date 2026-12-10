@@ -3,6 +3,7 @@
 import asyncio
 import os
 
+from canvas_export.filters import skipFile
 from canvas_export.paths import claimDownloadPath, courseDir, makeValidFilename, makeValidFolderPath, markFileSaved
 from canvas_export.reporting import CanvasErrorHandler, log
 from canvas_export.state import run
@@ -42,6 +43,9 @@ async def downloadCourseFiles(course, course_view):
 
 
 async def downloadCourseFile(course, file, dl_dir, getFolder):
+    if skipFile(file.display_name, getattr(file, "size", None), log):
+        markFileSaved(course.id, file.id)  # so a link to it isn't downloaded either
+        return
     try:
         file_folder = await getFolder(file.folder_id)
 
