@@ -66,10 +66,21 @@ Many courses hide their Pages or Files lists from students, and some pages are o
 
 ## Upgrading from 1.x
 
+- **Install the dependencies again.** 2.0 uses different packages and needs Python 3.11 or newer. After you update, run `pip install -r requirements.txt`. If you use `--singlefile`, you also need Node.js 24 or newer; run `npm install` again too.
 - **Export into a new folder.** Recent 1.x versions lost the term name, so they put every course directly in the output folder. 2.0 puts each course in its term's folder again, so exporting on top of a 1.x export leaves you with two copies of each course. Use a new `--output` folder, or delete the old export first.
 - **`STUDENT_ENROLLMENTS_ONLY` now defaults to `true`.** Courses where you are only a teacher, TA, observer, or designer are skipped. Set it to `false` to export them too.
 - **The JSON has a few additions.** Discussion replies have their own `topic_replies` list for deeper replies, pages have their `url` name, and Page items in modules have a `page_url`.
 - **Browser cookies can now be used instead of an API key**, for schools that don't let students create one. See `COOKIES_PATH` below.
+
+### Going back to 1.x
+
+The last 1.x version is tagged `v1.1.0`. To use it, clone it into a separate folder:
+
+```bash
+git clone -b v1.1.0 https://github.com/davekats/canvas-student-data-export.git canvas-student-data-export-1.x
+```
+
+It has its own README with setup steps. It won't get any more updates, so if 2.0 doesn't work for you, please open an issue too.
 
 # Getting Started
 

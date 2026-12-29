@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "canvas-student-data-export"
-version = "2.0.0.dev0"
+version = "2.0.0"
 description = "Export nearly all of a student's Canvas LMS data"
 readme = "README.md"
 license = "MIT"
