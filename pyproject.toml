@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "canvas-student-data-export"
+version = "2.0.0"
+description = "Export nearly all of a student's Canvas LMS data"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = [
+    "beautifulsoup4>=4.12,<5",
+    "httpx>=0.28,<1",
+    "jsonpickle>=3.0,<5",
+    "python-dateutil>=2.8,<5",
+    "PyYAML>=6.0,<7",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9,<10",
+    "ruff>=0.17,<0.18",
+]
+
+[project.scripts]
+canvas-export = "canvas_export.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/davekats/canvas-student-data-export"
+
+[tool.setuptools]
+packages = ["canvas_export", "canvas_export.collect"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B", "I", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+filterwarnings = ["error"]
+markers = [
+    "singlefile: runs a real SingleFile capture (needs Node.js, npm install, and Chrome/Chromium)",
+]

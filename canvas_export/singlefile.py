@@ -1,16 +1,21 @@
-from subprocess import CalledProcessError, run
+"""Run SingleFile to capture a web page as a single HTML file."""
+
 import os
 import platform
 import shutil
 import time
+from subprocess import CalledProcessError, run
+
+# `npm install` puts SingleFile in node_modules at the project root, next to this package.
+NODE_MODULES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "node_modules")
 
 if platform.system() == "Windows":
-    SINGLEFILE_BINARY_PATH = os.path.join("node_modules", ".bin", "single-file.cmd")
+    SINGLEFILE_BINARY_PATH = os.path.join(NODE_MODULES, ".bin", "single-file.cmd")
 else:
-    SINGLEFILE_BINARY_PATH = os.path.join("node_modules", ".bin", "single-file")
+    SINGLEFILE_BINARY_PATH = os.path.join(NODE_MODULES, ".bin", "single-file")
 
 # Prefer calling the Node entry directly for reliable cross-platform arg passing
-SINGLEFILE_NODE_ENTRY = os.path.join("node_modules", "single-file-cli", "single-file-node.js")
+SINGLEFILE_NODE_ENTRY = os.path.join(NODE_MODULES, "single-file-cli", "single-file-node.js")
 
 # Default Chrome/Chromium executable path is determined heuristically per-OS.
 
@@ -69,10 +74,10 @@ def override_singlefile_timeout(timeout: float):
 
 
 def addQuotes(str):
-    return "\"" + str.strip("\"") + "\""
+    return '"' + str.strip('"') + '"'
 
 
-def download_page(url, cookies_path, output_path, output_name_template = "", additional_args = (), verbose=False):
+def download_page(url, cookies_path, output_path, output_name_template="", additional_args=(), verbose=False):
     # Build full output path we expect SingleFile to create
     expected_output = os.path.join(output_path, output_name_template) if output_name_template else output_path
 
@@ -93,7 +98,7 @@ def download_page(url, cookies_path, output_path, output_name_template = "", add
             "--browser-capture-max-time=" + timeout_ms,
         ]
         if CHROME_PATH:
-            cmd_args.append("--browser-executable-path=" + CHROME_PATH.strip("\""))
+            cmd_args.append("--browser-executable-path=" + CHROME_PATH.strip('"'))
         if cookies_path:
             cmd_args.append("--browser-cookies-file=" + cookies_path)
         # Append any additional CLI args as-is
@@ -109,7 +114,7 @@ def download_page(url, cookies_path, output_path, output_name_template = "", add
             "--browser-capture-max-time=" + timeout_ms,
         ]
         if CHROME_PATH:
-            args.append("--browser-executable-path=" + addQuotes(CHROME_PATH.strip("\"")))
+            args.append("--browser-executable-path=" + addQuotes(CHROME_PATH.strip('"')))
         if cookies_path:
             args.append("--browser-cookies-file=" + addQuotes(cookies_path))
         args.extend(additional_args)
@@ -144,7 +149,7 @@ def download_page(url, cookies_path, output_path, output_name_template = "", add
             try:
                 if not os.path.exists(expected_output):
                     raise FileNotFoundError(expected_output)
-                with open(expected_output, "r", encoding="utf-8") as f:
+                with open(expected_output, encoding="utf-8") as f:
                     content = f.read()
 
                 # Detect login page content
@@ -186,11 +191,11 @@ def download_page(url, cookies_path, output_path, output_name_template = "", add
         stderr_text = ""
         stdout_text = ""
         try:
-            stderr_text = e.stderr.decode('utf-8', errors='replace') if e.stderr is not None else ""
+            stderr_text = e.stderr.decode("utf-8", errors="replace") if e.stderr is not None else ""
         except Exception:
             pass
         try:
-            stdout_text = e.stdout.decode('utf-8', errors='replace') if e.stdout is not None else ""
+            stdout_text = e.stdout.decode("utf-8", errors="replace") if e.stdout is not None else ""
         except Exception:
             pass
         msg_parts = [f"SingleFile failed for {url}."]
@@ -203,5 +208,6 @@ def download_page(url, cookies_path, output_path, output_name_template = "", add
         # Propagate our own exceptions
         raise e
 
-#if __name__ == "__main__":
-    #download_page("https://www.google.com/", "", "./output/test", "test.html")
+
+# if __name__ == "__main__":
+# download_page("https://www.google.com/", "", "./output/test", "test.html")
